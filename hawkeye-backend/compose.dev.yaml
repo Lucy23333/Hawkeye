@@ -1,0 +1,40 @@
+name: hawkeye-local-dev
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: hawkeye_dev
+      MYSQL_USER: hawkdev
+      MYSQL_PASSWORD: dev-database-only
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:13306:3306"
+    volumes:
+      - dev-db:/var/lib/mysql
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./dev-identity.sql:/docker-entrypoint-initdb.d/002_identity.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h127.0.0.1 -u$$MYSQL_USER hawkeye_dev -Nse 'SELECT marker FROM dev_identity WHERE id=1' | grep -qx hawkeye-local-v1"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+      start_period: 30s
+  app:
+    user: "${HAWKEYE_DEV_UID:-1000}:${HAWKEYE_DEV_GID:-1000}"
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - ./.hawkeye-dev:/work/.hawkeye-dev
+    healthcheck:
+      test: ["CMD", "hawkeye-dev", "-check"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+volumes:
+  dev-db:

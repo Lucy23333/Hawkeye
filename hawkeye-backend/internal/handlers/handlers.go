@@ -185,6 +185,16 @@ func AlertSubscribeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
+	upload(w, r, false)
+}
+
+// DevelopmentUploadHandler uses the normal authentication and storage path
+// but never adds a job to the live AI queue. Only cmd/dev registers it.
+func DevelopmentUploadHandler(w http.ResponseWriter, r *http.Request) {
+	upload(w, r, true)
+}
+
+func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	if r.Method != "POST" {
 		return
 	}
@@ -224,6 +234,14 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := r.FormValue("mode")
+	tags := ""
+	if development {
+		tags = r.FormValue("replay")
+		if len(tags) > 255 || (tags != "" && !json.Valid([]byte(tags))) {
+			http.Error(w, "Invalid replay metadata", http.StatusBadRequest)
+			return
+		}
+	}
 
 	var enabled int
 	if err := database.DB.QueryRow("SELECT enabled FROM devices WHERE id=?", deviceID).Scan(&enabled); err == nil && enabled == 0 {
@@ -253,10 +271,22 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		log.Println("image write failed:", err)
 		return
 	}
-	if _, err := database.DB.Exec("INSERT INTO events (filename, capture_time, device_id, analysis_status) VALUES (?,?,?,'queued')", n, now, deviceID); err != nil {
+	state := "queued"
+	if development {
+		state = "skipped"
+	}
+	result, err := database.DB.Exec("INSERT INTO events (filename, capture_time, device_id, analysis_status, tags) VALUES (?,?,?,?,?)", n, now, deviceID, state, tags)
+	if err != nil {
 		http.Error(w, "Event insert failed", 500)
 		log.Println("event insert failed:", err)
 		_ = storage.RemoveImage(n)
+		return
+	}
+
+	if development {
+		id, _ := result.LastInsertId()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "filename": n})
 		return
 	}
 

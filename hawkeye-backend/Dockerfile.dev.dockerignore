@@ -1,0 +1,13 @@
+**
+!Dockerfile.dev
+!go.mod
+!go.sum
+!vendor/
+!vendor/**
+!internal/
+!internal/**
+!web/
+!web/**
+!cmd/
+!cmd/dev/
+!cmd/dev/**

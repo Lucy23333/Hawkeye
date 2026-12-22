@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hawkeye · 回放工作台</title>
+<style>
+*{box-sizing:border-box}body{background:#0d1720;color:#ecf2f6;font:15px/1.6 system-ui,sans-serif;margin:0}
+main{max-width:1120px;margin:auto;padding:36px 5vw}header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:14px}header{justify-content:space-between}
+h1{font-size:26px;margin:4px 0}small,output{color:#a0bacb}b{letter-spacing:2px;color:#79e6cc}
+a{color:#85e0d1}button{cursor:pointer;border:1px solid #415563;background:#1a2a37;border-radius:6px;padding:8px 16px;color:inherit;font:inherit}
+button:hover{border-color:#79e6cc}button:disabled{opacity:.5}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:18px;margin-top:22px}
+article{background:#142432;border:1px solid #263e50;border-radius:10px;overflow:hidden;max-width:520px}
+img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#091018;display:block}footer{justify-content:space-between;padding:14px}output{display:block;margin-top:16px}code{overflow-wrap:anywhere}
+</style>
+<main>
+<header><div><b>HAWKEYE / LOCAL</b><h1>回放工作台</h1></div>
+<nav><button id="login">进入开发环境</button><button id="refresh">刷新</button><a href="/app">管理端</a></nav></header>
+<p>仅用于本机测试 · AI、消息外发和定时清理已关闭。金色框来自输入样本，每张图对应一条独立的抓拍记录。</p>
+<output id="status" aria-live="polite"></output><section id="events"></section>
+</main>
+<script>
+const statusEl=document.querySelector('#status'),list=document.querySelector('#events');
+async function api(path,options){
+ const r=await fetch(path,options);
+ if(r.redirected||!r.ok) throw Error(r.redirected?'请先进入开发环境。':'请求失败 '+r.status);
+ return r;
+}
+function run(action){return async()=>{try{await action()}catch(e){statusEl.textContent=e.message}}}
+async function refresh(){
+ const {events}=await (await api('/api/events')).json();list.replaceChildren();
+ statusEl.textContent=events.length?'最近 '+events.length+' 条抓拍，按写入时间倒序。':'暂无记录。运行回放命令后点击刷新。';
+ for(const e of events){
+  const card=document.createElement('article'),img=document.createElement('img'),foot=document.createElement('footer'),info=document.createElement('div'),ack=document.createElement('button');
+  img.src='/uploads/'+encodeURIComponent(e.Filename);img.alt='抓拍 '+e.ID;
+  info.textContent='#'+e.ID+' · '+e.DeviceID;
+  const details=document.createElement('small');details.textContent=e.CaptureTime;
+  try{const m=JSON.parse(e.Tags);details.textContent+=' · '+m.ms+' ms · '+(m.boxes||[]).length+' 个框'}catch{}
+  info.append(document.createElement('br'),details);
+  ack.disabled=e.Status==='closed';ack.textContent=ack.disabled?'已关闭':'确认关闭';
+  ack.onclick=run(async()=>{
+   const csrf=document.cookie.split('; ').find(v=>v.startsWith('csrf='))?.slice(5);
+   const r=await api('/api/events/update',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},body:JSON.stringify({filename:e.Filename,status:'closed'})});
+   if((await r.json()).status!=='ok')throw Error('更新失败');
+   await refresh();
+  });
+  foot.append(info,ack);card.append(img,foot);list.append(card);
+ }
+}
+document.querySelector('#login').onclick=run(async()=>{await api('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'dev',password:'hawkeye-local'})});await refresh()});
+document.querySelector('#refresh').onclick=run(refresh);run(refresh)();
+</script>
+</html>

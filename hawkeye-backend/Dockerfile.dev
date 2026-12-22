@@ -1,0 +1,16 @@
+FROM golang:1.27-alpine AS build
+WORKDIR /build
+COPY go.mod go.sum ./
+COPY vendor ./vendor
+COPY cmd/dev ./cmd/dev
+COPY internal ./internal
+COPY web ./web
+RUN CGO_ENABLED=0 go build -mod=vendor -trimpath -o /devserver ./cmd/dev
+
+FROM alpine:3.23
+RUN adduser -D -H hawkeye && mkdir -p /work/.hawkeye-dev && chown -R hawkeye:hawkeye /work
+COPY --from=build /devserver /usr/local/bin/hawkeye-dev
+WORKDIR /work
+USER hawkeye
+ENTRYPOINT ["hawkeye-dev"]
+CMD ["-container"]
