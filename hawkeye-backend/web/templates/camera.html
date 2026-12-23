@@ -41,7 +41,7 @@ footer{flex-wrap:wrap;gap:6px}
 @media(max-width:760px){.grid{grid-template-columns:1fr;gap:12px}figure{min-height:clamp(245px,39dvh,480px)}aside{padding:15px;gap:12px}header{margin-bottom:12px}p{margin-bottom:5px}.row{padding-bottom:8px}#notice{margin-top:12px}}
 </style>
 </head>
-<body>
+<body data-mobile="{{if .}}{{.}}{{end}}">
 <main>
 <header><div><strong>HAWKEYE / WEB</strong><h1>自动值守</h1></div><a id="back" href="/app">返回管理端</a></header>
 <div class="grid">
@@ -66,6 +66,9 @@ footer{flex-wrap:wrap;gap:6px}
 </aside>
 </div>
 <div role="status" id="notice">浏览器在本机识别人。抓拍上传至 Hawkeye，服务器按布防时段判断是否预警。</div>
+{{if .}}<div id="sync" role="status">正在检查本机待传照片</div>
+<small>断网抓拍会暂存在此浏览器，恢复后自动补传。请勿在公用设备上使用。</small>
+<button id="discard" hidden>清除待传</button>{{end}}
 <footer><span>仅使用视频 · 不录音</span><span>锁屏或切换应用会暂停检测</span></footer>
 </main>
 <script type="module" src="/vision/camera.mjs"></script>

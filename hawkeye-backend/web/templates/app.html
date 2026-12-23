@@ -232,6 +232,7 @@
                 <div style="font-size:11px;color:var(--accent);cursor:pointer;border-bottom:1px solid var(--accent)" onclick="promptNewDevice()">
                     ＋ 自动值守
                 </div>
+                {{if .Mobile}}<a href="/pairing" style="color:var(--accent)">手机配对</a>{{end}}
             </div>
             
             <div id="device-container">
@@ -517,9 +518,9 @@
                         <div class="device-info">
                             <div>
                                 <div class="device-name">${escapeHTML(dev.id || '')}</div>
-                                <div class="device-meta">IP: 192.168.1.X • 5Ghz</div>
+                                <div class="device-meta">最近联系 ${escapeHTML(dev.last_active || "未知")}</div>
                             </div>
-                            <div style="color:var(--accent);font-size:12px">● CONNECTED</div>
+                            <div style="color:var(--accent);font-size:12px">设备详情</div>
                         </div>
                         <div class="del-btn" style="position:absolute;bottom:15px;right:60px;z-index:10;color:#444" data-device-id="${safeId}">✕</div>
                     </div>`;
@@ -527,7 +528,7 @@
 
                 document.querySelectorAll('.device-card').forEach(card => {
                     card.addEventListener('click', () => {
-                        openHUD(card.dataset.deviceId || '');
+                        if (card.dataset.deviceId.startsWith('MOB-')) location.href='/pairing'; else openHUD(card.dataset.deviceId || '');
                     });
                 });
 

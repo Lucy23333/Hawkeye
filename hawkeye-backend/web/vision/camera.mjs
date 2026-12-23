@@ -5,12 +5,59 @@ const video = document.querySelector('video')
 const overlay = document.querySelector('canvas')
 const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
 const state = el('state'), stats = el('stats'), network = el('network')
-const id = new URLSearchParams(location.search).get('id') || 'WEB-01'
+const mobile = document.body.dataset.mobile
+const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
 el('device').textContent = id
 if (window.top !== window) el('back').hidden = true
 if (location.search.includes('key=')) history.replaceState(null,'','/camera?id='+encodeURIComponent(id))
 
 let current
+let queue
+const mobileHeaders = {'X-Hawkeye-Mobile':'1', Accept:'application/json'}
+function denied(){
+  stop()
+  start.disabled=true
+  tell('授权已失效，请返回手机配对页。',true)
+}
+if(mobile){
+  el('back').href='/'
+  el('back').textContent='配对状态'
+  const {outbox}=await import('./outbox.mjs')
+  queue=outbox(id,async item=>{
+    const form=makeForm(item)
+    form.append('request_id',item.key)
+    form.append('captured_ms',String(item.captured))
+    const controller = new AbortController()
+    const timer = setTimeout(()=>controller.abort(),12000)
+    try {
+      return await fetch('/upload',{method:'POST',headers:mobileHeaders,body:form,signal:controller.signal})
+    }finally{clearTimeout(timer)}
+  },(result,kind)=>saved(current,result,kind==='manual'),denied)
+  let previous=-1, changed=0, sending=false
+  async function beat(){
+    if(sending||start.disabled)return
+    const now=performance.now()
+    if(video.currentTime!==previous){changed=now;previous=video.currentTime}
+    let mode='idle'
+    if(current){
+      if(document.hidden)mode='paused'
+      else if(!readable() || now-changed>10000)mode='stalled'
+      else if(!auto.checked)mode='manual'
+      else if(current.failed)mode='degraded'
+      else mode=now-current.lastResult<8000?'active':'stalled'
+    }
+    const controller=new AbortController()
+    const timer=setTimeout(()=>controller.abort(),7000)
+    sending=true
+    try{
+      const r=await fetch('/beat',{method:'POST',headers:{...mobileHeaders,'X-Camera-State':mode},signal:controller.signal})
+      if(r.status===401||r.status===403)denied()
+    }catch{}finally{sending=false;clearTimeout(timer)}
+  }
+  setInterval(beat,10000)
+  document.addEventListener('visibilitychange',beat)
+  beat()
+}
 function tell(message, warn=false) {
   el('notice').textContent = message
   el('notice').classList.toggle('warn',warn)
@@ -31,25 +78,37 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
 const valid = run => run === current && !document.hidden
 const readable = () => video.readyState >= 2 && video.videoWidth && !video.paused
 
-async function upload(run, image, kind, count) {
-  const live = kind === 'stream'
-  const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
-  if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
+function makeForm({kind,count,blob}) {
+  const live=kind==='stream'
   const form = new FormData()
   form.append('device_id',id)
   form.append('image',blob,live?'preview.jpg':'evidence.jpg')
   if (live) form.append('mode','stream')
   else form.append('capture_source',kind)
   if (kind === 'detector') form.append('person_count',String(count))
+  return form
+}
+
+async function upload(run, image, kind, count) {
+  const captured=Date.now()
+  const live = kind === 'stream'
+  const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
+  if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
+  const item={kind,count,blob,captured}
+  if (mobile && !live) {
+    await queue(item)
+    return
+  }
+  const form=makeForm(item)
   const csrf = document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
-  if (!csrf) throw Error('请重新登录')
+  if (!mobile && !csrf) throw Error('请重新登录')
   const controller = new AbortController()
   const timeout = setTimeout(()=>controller.abort(),live?4500:10000)
   run.requests.add(controller)
   try {
     const response = await fetch(live?'/api/preview':'/upload',{
       method:'POST',body:form,signal:controller.signal,
-      headers:{'X-CSRF-Token':csrf,Accept:'application/json'}
+      headers:mobile ? mobileHeaders : {'X-CSRF-Token':csrf,Accept:'application/json'}
     })
     if (response.status === 401 || response.status === 403) throw Error('请检查登录状态和设备权限')
     if (response.status === 429) throw Error('达到上传限额，请稍后再试')
@@ -61,6 +120,12 @@ async function upload(run, image, kind, count) {
   }
 }
 
+function saved(run,result,manual){
+    if (run && !manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
+    const alert = result.rule.status === 'alert'
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason,alert)
+}
+
 async function capture(run, image, count) {
   const manual = count === undefined
   if (manual) snap.disabled = true
@@ -68,9 +133,7 @@ async function capture(run, image, count) {
   try {
     const result = await upload(run,image,manual?'manual':'detector',count)
     if (current !== run) return
-    if (!manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
-    const alert = result.rule.status === 'alert'
-    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason,alert)
+    if (result) saved(run,result,manual)
   } catch (e) {
     if (current === run) {
       tell('未确认保存 · '+e.message+'。请核对记录，必要时手动补拍。',true)
@@ -153,6 +216,7 @@ async function watch(run) {
       draw.lineWidth = 3/scale
       for (const b of boxes) draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
       const trigger = run.presence.observe(boxes.length,lastFrame)
+      run.lastResult=performance.now()
       state.textContent = '本机识别中'
       stats.textContent = boxes.length ? '画面中有 '+boxes.length+' 人' :
         (run.presence.occupied ? '正在确认离场' : '未检测到人员')
@@ -161,6 +225,7 @@ async function watch(run) {
     }
   } catch (e) {
     if (current !== run) return
+    run.failed=true
     run.worker?.terminate()
     overlay.width = 0
     state.textContent = '自动识别不可用'

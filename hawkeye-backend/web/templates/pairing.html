@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手机配对 · Hawkeye</title>
+<style>
+*{box-sizing:border-box}body{background:#09141b;color:#f2faf9;font:16px/1.65 system-ui;margin:0}main{margin:auto;max-width:860px;padding:5vw}
+a,b,code{color:#81e3cd}small,p{color:#adc2ca}header,article{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1{font-size:28px}section{padding:22px;border:1px solid #324953;background:#122631;border-radius:16px;margin-bottom:24px}
+code{font-size:18px;overflow-wrap:anywhere}button{font:inherit;font-weight:bold;border:0;border-radius:8px;color:#0b2624;padding:9px 18px;background:#7ee2ca;cursor:pointer}
+article{padding:16px 0;border-top:1px solid #2f4551}article button{background:#45312f;color:#ffd9c6}output{display:block;color:#ffcf92;font:600 20px monospace;margin-top:16px;overflow-wrap:anywhere}
+</style>
+<main><header><h1>手机配对</h1><a href="/app">返回管理端</a></header>
+<section><b>01　打开手机浏览器</b><p>连接同一局域网，打开下方地址。遇到证书警告请停止，先检查证书与信任设置。</p>
+<code>{{.}}</code><p>02　生成一次性配对码，在手机上输入。5 分钟内有效，配对后授权 30 天。</p>
+<button id="issue">生成配对码</button><output id="result"></output></section>
+<header><h2>采集设备</h2><small>每 10 秒更新</small></header>
+<p id="error" role="status"></p><div id="list"></div>
+<p>撤销后停止接受新请求，保留历史证据。设备状态来自网页上报，超过 35 秒未收到心跳视为离线。</p>
+</main><script type="module" src="/vision/pairing.mjs"></script></html>

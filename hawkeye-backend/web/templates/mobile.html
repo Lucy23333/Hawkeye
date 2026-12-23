@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>连接手机 · Hawkeye</title>
+<style>
+body{margin:0;background:#09141b;color:#eff8fa;font:16px/1.65 system-ui}main{max-width:420px;padding:12vh 7vw;margin:auto}
+p{color:#b9cdd3}b{color:#74eccb;font:600 14px monospace;letter-spacing:2px}input,button{width:100%;padding:14px;border-radius:10px;border:1px solid #375665;box-sizing:border-box;margin:10px 0;font:inherit}
+input{background:#10232d;color:white;letter-spacing:3px}button{background:#81e3cd;font-weight:bold;color:#0b2624}a{color:#81e3cd}output{color:#ffcc97}
+</style>
+<main><b>HAWKEYE / MOBILE</b><h1>连接手机</h1><p id="status">正在检查配对状态…</p>
+<a hidden id="camera" href="/camera">进入自动值守 →</a>
+<form hidden><label>一次性配对码<input id="code" required minlength="12" maxlength="12" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<button>配对此设备</button><output role="status"></output></form>
+<p>本设备只能采集和上传。请保持前台运行，锁屏时检测会暂停。</p>
+</main><script type="module" src="/vision/mobile.mjs"></script></html>

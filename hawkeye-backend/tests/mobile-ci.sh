@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run on a disposable Linux runner, from hawkeye-backend.
+set -euo pipefail
+src="$PWD"
+work=$(mktemp -d)
+db=""
+server=""
+cleanup() {
+  if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" || true; fi
+  if [[ -n "$db" ]]; then docker rm -fv "$db" >/dev/null; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+go build -mod=vendor -o "$work/hawkeye" ./cmd/server
+cd "$work"
+export ADMIN_USER=testadmin
+ADMIN_PASS=$(openssl rand -hex 24)
+DEVICE_KEY=$(openssl rand -hex 24)
+dbpass=$(openssl rand -hex 24)
+export ADMIN_PASS DEVICE_KEY
+db=$(docker run -d -p 127.0.0.1::3306 -e MYSQL_DATABASE=stage_ci -e MYSQL_USER=stage \
+  -e "MYSQL_PASSWORD=$dbpass" -e MYSQL_RANDOM_ROOT_PASSWORD=yes mysql:8.4)
+port=$(docker port "$db" 3306/tcp | head -1)
+export HAWKEYE_DSN="stage:$dbpass@tcp($port)/stage_ci?parseTime=true&loc=UTC"
+query() {
+  docker exec -e "MYSQL_PWD=$dbpass" "$db" mysql --protocol=tcp -h127.0.0.1 -ustage -Nse "$1" stage_ci
+}
+export CHROME_BIN
+CHROME_BIN=$(command -v google-chrome)
+npm install --no-fund --no-audit --ignore-scripts --prefix "$work" playwright-core@1.56.1
+export NODE_PATH="$work/node_modules"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -keyout key.pem -out cert.pem -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1
+SPKI=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)
+export SPKI
+for i in {1..75}; do if query 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep 1; done
+query 'SELECT 1' >/dev/null
+export HAWKEYE_ADDR=127.0.0.1:18081 HAWKEYE_MOBILE_ADDR=127.0.0.1:18443
+export HAWKEYE_MOBILE_CERT=cert.pem HAWKEYE_MOBILE_KEY=key.pem
+export HAWKEYE_AI_MODE=off HAWKEYE_ARMED_HOURS=always DING_WEBHOOK=""
+./hawkeye >server.log 2>&1 &
+server=$!
+curl --noproxy '*' --cacert cert.pem --retry 6 --retry-connrefused -fsS https://127.0.0.1:18443/ >/dev/null
+node "$src/tests/mobile.cjs"
+test "$(query 'SELECT COUNT(*) FROM events')" = 22
+test "$(query 'SELECT COUNT(DISTINCT event_id) FROM mobile_receipts')" = 22
+test "$(find uploads -type f -name '*.jpg' | wc -l)" = 22
+echo "22 distinct events and 22 evidence files verified"

@@ -68,7 +68,15 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
-	fmt.Println("鹰眼 已启动 http://localhost" + addr)
+	mobile, err := handlers.MobileServer(addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if mobile != nil {
+		go func() { log.Fatal(mobile.ListenAndServeTLS("", "")) }()
+		log.Printf("Mobile capture only: https://%s/", mobile.Addr)
+	}
+	fmt.Println("Hawkeye http://" + addr)
 	srv := &http.Server{
 		Addr:              addr,
 		ReadHeaderTimeout: 5 * time.Second,

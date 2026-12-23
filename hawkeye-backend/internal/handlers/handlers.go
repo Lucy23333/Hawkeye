@@ -136,7 +136,10 @@ func LogoutHandler(w http.ResponseWriter, r *http.Request) {
 func AppHandler(w http.ResponseWriter, r *http.Request) {
 	config.ConfigMu.RLock()
 	defer config.ConfigMu.RUnlock()
-	renderTemplate(w, "app.html", config.AppConfig)
+	renderTemplate(w, "app.html", struct {
+		models.Config
+		Mobile bool
+	}{config.AppConfig, mobileEnabled})
 }
 
 func CameraHandler(w http.ResponseWriter, r *http.Request) {
@@ -222,21 +225,23 @@ func AlertSubscribeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
-	upload(w, r, false)
+	upload(w, r, false, "")
 }
 
 // DevelopmentUploadHandler uses the normal authentication and storage path
 // but never adds a job to the live AI queue. Only cmd/dev registers it.
 func DevelopmentUploadHandler(w http.ResponseWriter, r *http.Request) {
-	upload(w, r, true)
+	upload(w, r, true, "")
 }
 
-func upload(w http.ResponseWriter, r *http.Request, development bool) {
+func upload(w http.ResponseWriter, r *http.Request, development bool, bound string) {
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	if r.Header.Get("X-Device-Key") != "" {
+	if bound != "" {
+		// Only the restricted TLS listener supplies an authenticated device ID.
+	} else if r.Header.Get("X-Device-Key") != "" {
 		if !requireDeviceKey(w, r) {
 			return
 		}
@@ -248,7 +253,11 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	if preview {
 		limiter = previewLimiter
 	}
-	if !limiter.Allow(getClientIP(r)) {
+	identity := getClientIP(r)
+	if bound != "" {
+		identity = bound
+	}
+	if !limiter.Allow(identity) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Too Many Requests", 429)
 		return
@@ -285,6 +294,10 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		http.Error(w, "Invalid device_id", 400)
 		return
 	}
+	if (bound != "" && deviceID != bound) || (bound == "" && strings.HasPrefix(strings.ToUpper(deviceID), "MOB-")) {
+		http.Error(w, "Device binding required", 403)
+		return
+	}
 	mode := r.FormValue("mode")
 	tags := ""
 	if development {
@@ -296,6 +309,18 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	}
 
 	now := time.Now().In(models.CstZone)
+	var request mobileReceipt
+	if bound != "" && !preview {
+		if mode == "stream" {
+			http.Error(w, "Use preview route", 400)
+			return
+		}
+		request, err = receipt(r, now)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+	}
 	decision, err := schedule.Decide(now, r.FormValue("capture_source"), r.FormValue("person_count"), tags)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
@@ -314,7 +339,10 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		decision.Simulation = m
 	}
 	var enabled int
-	if err := database.DB.QueryRow("SELECT enabled FROM devices WHERE id=?", deviceID).Scan(&enabled); err == nil && enabled == 0 {
+	if err := database.DB.QueryRow("SELECT enabled FROM devices WHERE id=?", deviceID).Scan(&enabled); err != nil && err != sql.ErrNoRows {
+		mobileFail(w)
+		return
+	} else if err == nil && enabled == 0 {
 		http.Error(w, "Device disabled", 403)
 		return
 	}
@@ -333,6 +361,21 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		return
 	}
 
+	// Reserve the mobile request ID in the same transaction as its event.
+	var tx *sql.Tx
+	insert := database.DB.Exec
+	if bound != "" {
+		tx, err = database.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			mobileFail(w)
+			return
+		}
+		defer tx.Rollback()
+		if !request.reserve(w, tx, bound) {
+			return
+		}
+		insert = tx.Exec
+	}
 	// 3. 抓拍模式：保存到硬盘和数据库
 	n := fmt.Sprintf("%s_%s_evidence.jpg", now.Format("20060102-150405.000000000"), security.NewToken(4))
 	if err := storage.SaveImage(n, imgData); err != nil {
@@ -356,7 +399,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		}
 	}
 	detail, _ := json.Marshal(decision)
-	result, err := database.DB.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
+	result, err := insert("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
 	if err != nil {
 		http.Error(w, "Event insert failed", 500)
 		log.Println("event insert failed:", err)
@@ -365,6 +408,18 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	}
 
 	id, _ := result.LastInsertId()
+	if tx != nil {
+		if _, err = tx.Exec("UPDATE mobile_receipts SET event_id=? WHERE device_id=? AND request_id=?", id, bound, request.key); err != nil {
+			_ = storage.RemoveImage(n)
+			mobileFail(w)
+			return
+		}
+		// A transport error during commit may still mean the commit succeeded.
+		if err = tx.Commit(); err != nil {
+			mobileFail(w)
+			return
+		}
+	}
 	publishAlert(id, deviceID, n, now, decision, development)
 	if state == "queued" {
 		select {
@@ -376,7 +431,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		}
 	}
 
-	if development || r.Header.Get("Accept") == "application/json" {
+	if development || bound != "" || r.Header.Get("Accept") == "application/json" {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"id": id, "filename": n, "rule": decision})
 		return
@@ -500,6 +555,10 @@ func DeleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devID := r.URL.Query().Get("device_id")
+	if strings.HasPrefix(strings.ToUpper(devID), "MOB-") {
+		http.Error(w, "Revoke in pairing instead", 403)
+		return
+	}
 	if !isSafeDeviceID(devID) {
 		http.Error(w, "Invalid device_id", 400)
 		return
