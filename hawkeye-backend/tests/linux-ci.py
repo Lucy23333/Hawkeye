@@ -1,0 +1,208 @@
+"""GitHub-hosted runners only. No production inputs or exported credentials."""
+import base64
+import hashlib
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zlib
+
+SCRIPT = Path(__file__).resolve().parents[1] / "deploy/linux/hawkeye.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from hawkeye import Instance, DOCKER, run, inventory
+
+URL = "http://127.0.0.1:18082"
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
+    rows = b"".join(b"\0"+bytes((x*y) % 251 for x in range(64)) for y in range(64))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64,64,8,0,0,0,0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def cli(*args, reject=False):
+    p = subprocess.run([sys.executable, "-B", SCRIPT, state, *args], check=not reject)
+    if reject:
+        assert p.returncode != 0, "unsafe operation was accepted"
+
+
+def credentials():
+    return dict(line.split("=", 1) for line in (state/"app.env").read_text().splitlines())
+
+
+def session():
+    cookies = http.cookiejar.CookieJar()
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(cookies))
+    body = json.dumps({"username": "operator", "password": credentials()["ADMIN_PASS"]}).encode()
+    with client.open(URL+"/login", body, timeout=5) as r:
+        assert r.read() == b"OK"
+    return client, next(c.value for c in cookies if c.name == "csrf")
+
+
+def upload():
+    boundary = "fixture-hawkeye-10"
+    data = b""
+    for k, v in [("device_id","CI10"), ("capture_source","detector"), ("person_count","1")]:
+        data += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    data += f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="test.png"\r\n\r\n'.encode()
+    data += png()+f'\r\n--{boundary}--\r\n'.encode()
+    headers = {"Content-Type": "multipart/form-data; boundary="+boundary,
+               "X-Device-Key": credentials()["DEVICE_KEY"], "Accept": "application/json"}
+    with urllib.request.urlopen(urllib.request.Request(URL+"/upload", data=data, headers=headers), timeout=10) as r:
+        result = json.load(r)
+    assert result["rule"]["status"] == "alert"
+    return result
+
+
+def verify(count=1):
+    client, _ = session()
+    def read(path):
+        with client.open(URL+path, timeout=10) as r:
+            return r.read()
+    stats = json.loads(read("/api/queue"))
+    assert stats["total"] == stats["alerts"] == count and stats["pending"] == count-1
+    rows = json.loads(read("/api/events"))["events"]
+    assert len(rows) == count and rows[-1]["Status"] == "closed"
+    for e in rows:
+        assert read("/uploads/"+e["Filename"]) == png()
+    log = json.loads(read("/api/events/history?id=1"))["steps"]
+    assert [s["State"] for s in log if s["Kind"]=="admin"] == ["closed"]
+
+
+def inspect(app):
+    ident = app.compose("ps", "-q", "app",capture_output=True,text=True).stdout.strip()
+    return json.loads(run([*DOCKER, "inspect", ident], capture_output=True).stdout)[0]
+
+
+def crash(app):
+    c = inspect(app)
+    cfg = c["HostConfig"]
+    assert cfg["RestartPolicy"]["Name"] == "unless-stopped"
+    assert cfg["LogConfig"]["Config"] == {"max-size":"8m","max-file":"3"}
+    assert cfg["PortBindings"]["8080/tcp"][0]["HostIp"] == "127.0.0.1"
+    assert c["Config"]["User"].split(":")[0] == str(os.getuid())
+    assert cfg["ReadonlyRootfs"] and cfg["Init"]
+    # Only signal the Go child inside this disposable container's PID namespace.
+    try:
+        app.compose("exec","-T","app","sh","-ec",
+                'for p in /proc/[0-9]*; do if [ "$(readlink "$p/exe")" = /usr/local/bin/hawkeye ]; then '
+                'kill -9 "${p##*/}"; exit 0; fi; done; exit 1')
+    except subprocess.CalledProcessError:
+        pass  # PID namespace may exit before the exec stream closes.
+    for _ in range(70):
+        time.sleep(1)
+        result = run([*DOCKER,"inspect",c["Id"]], capture_output=True)
+        obj = json.loads(result.stdout)[0]
+        if obj["RestartCount"] > c["RestartCount"] and obj["State"]["Health"]["Status"] == "healthy":
+            verify()
+            print("PASS crash recovery, loopback port, log rotation policy and evidence")
+            return
+    raise RuntimeError("No automatic recovery")
+
+
+def export(snapshot):
+    # Carry only this exact synthetic fixture to the second runner via a job
+    # output. No state, credentials, runner paths, or uploaded artifacts.
+    files = inventory(snapshot)
+    pictures = [name for name in files if name.startswith("uploads/")]
+    assert len(pictures) == 1 and files[pictures[0]] == hashlib.sha256(png()).hexdigest()
+    assert set(files) == {"database.sql","manifest.json",pictures[0]}
+    sql = (snapshot/"database.sql").read_bytes()
+    assert all(value.encode() not in sql for key,value in credentials().items() if key!="ADMIN_USER")
+    data = {name:base64.b64encode((snapshot/name).read_bytes()).decode() for name in files}
+    encoded = base64.b64encode(zlib.compress(json.dumps(data).encode())).decode()
+    assert len(encoded) < 50000
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("synthetic="+encoded, file=out)
+
+
+def origin(tmp, app):
+    previous = Path(os.environ["GITHUB_WORKSPACE"])/"prior/hawkeye-backend"
+    cli("build","before","--source",previous)
+    cli("build","current")
+    cli("start","before")
+    first = upload()
+    assert first["id"] == 1
+    client, csrf = session()
+    body = json.dumps({"filename":first["filename"], "status":"closed"}).encode()
+    req = urllib.request.Request(URL+"/api/events/update",data=body,headers={"X-CSRF-Token":csrf})
+    assert json.load(client.open(req, timeout=5))["status"] == "ok"
+    cli("upgrade","current",tmp/"before-upgrade")
+    assert inspect(app)["Config"]["Image"] == app.image("current")
+    verify()
+    cli("rollback")
+    assert inspect(app)["Config"]["Image"] == app.image("before")
+    verify()
+    cli("rollback")
+    assert inspect(app)["Config"]["Image"] == app.image("current")
+    print("PASS compatible upgrade, rollback and reactivation")
+    broken = tmp/"broken"
+    broken.mkdir()
+    (broken/"Dockerfile").write_text('FROM scratch\nENTRYPOINT ["/intentionally-missing"]\n')
+    run([*DOCKER,"build","-t",app.image("broken"),broken])
+    cli("upgrade","broken",tmp/"before-bad",reject=True)
+    assert inspect(app)["Config"]["Image"] == app.image("current")
+    verify()
+    print("PASS failed release reverted")
+    crash(app)
+    cli("status")
+    cli("logs")
+    cli("backup",tmp/"snapshot")
+    cli("backup",tmp/"snapshot",reject=True)
+    verify()
+    export(tmp/"snapshot")
+
+
+def destination(tmp, app):
+    import re
+    package = tmp/"transferred"
+    (package/"uploads").mkdir(parents=True)
+    data = json.loads(zlib.decompress(base64.b64decode(os.environ.pop("FIXTURE"),validate=True)))
+    for name, value in data.items():
+        assert name in ("database.sql","manifest.json") or re.fullmatch(r"uploads/[0-9.-]+_[0-9a-f]+_evidence\.jpg",name)
+        (package/name).write_bytes(base64.b64decode(value,validate=True))
+    cli("build","current")
+    sql = package/"database.sql"
+    original = sql.read_bytes()
+    sql.write_bytes(original+b"\n")
+    cli("restore",package,reject=True)
+    assert Instance(state).info["phase"] == "new"
+    sql.write_bytes(original)
+    cli("restore",package)
+    cli("start","current")
+    verify()
+    cli("restore",package,reject=True)
+    uploaded = upload()
+    assert uploaded["id"] > 1
+    cli("stop")
+    cli("start")
+    verify(2)
+    cli("status")
+    print("PASS separate runner restore, tamper rejection, nonempty refusal, new alert and restart")
+
+
+if __name__ == "__main__":
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert not sys.flags.optimize
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+        tmp = Path(folder)
+        state = tmp/"private"
+        cli("init")
+        app = Instance(state)
+        try:
+            if sys.argv[1] == "origin":
+                origin(tmp,app)
+            else:
+                destination(tmp,app)
+        finally:
+            # Only this randomly named, CI-created project is disposable.
+            app.compose("down","--volumes","--timeout","10")

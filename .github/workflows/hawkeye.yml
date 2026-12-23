@@ -12,6 +12,7 @@ on:
       - 'hawkeye-backend/vendor/**'
       - 'hawkeye-backend/go.*'
       - 'hawkeye-backend/dev-identity.sql'
+      - 'hawkeye-backend/deploy/linux/**'
       - '.github/workflows/hawkeye.yml'
   pull_request:
     paths: *sources
@@ -42,6 +43,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /hawkeye-backend/cmd/
+            !/hawkeye-backend/cmd/server/config.json
             /hawkeye-backend/internal/
             /hawkeye-backend/web/
             /hawkeye-backend/tests/
@@ -66,3 +68,70 @@ jobs:
       - name: Two browser clients, MySQL and offline recovery
         if: matrix.suite == 'mobile'
         run: bash tests/mobile-ci.sh
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      synthetic: ${{ steps.exercise.outputs.synthetic }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /hawkeye-backend/cmd/server/*.go
+            /hawkeye-backend/internal/
+            /hawkeye-backend/web/
+            /hawkeye-backend/vendor/
+            /hawkeye-backend/go.mod
+            /hawkeye-backend/go.sum
+            /hawkeye-backend/deploy/linux/
+            /hawkeye-backend/tests/linux-ci.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 67a4b2b7effe9c8b07631d05c6ea9cd1f923a098
+          path: prior
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /hawkeye-backend/cmd/server/*.go
+            /hawkeye-backend/internal/
+            /hawkeye-backend/web/
+            /hawkeye-backend/vendor/
+            /hawkeye-backend/go.mod
+            /hawkeye-backend/go.sum
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Install, upgrade, rollback, crash recovery and synthetic snapshot
+        id: exercise
+        run: python3 -B hawkeye-backend/tests/linux-ci.py origin
+
+  restore:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /hawkeye-backend/cmd/server/*.go
+            /hawkeye-backend/internal/
+            /hawkeye-backend/web/
+            /hawkeye-backend/vendor/
+            /hawkeye-backend/go.mod
+            /hawkeye-backend/go.sum
+            /hawkeye-backend/deploy/linux/
+            /hawkeye-backend/tests/linux-ci.py
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Verify snapshot and restore on a fresh runner
+        env:
+          FIXTURE: ${{ needs.linux.outputs.synthetic }}
+        run: python3 -B hawkeye-backend/tests/linux-ci.py destination

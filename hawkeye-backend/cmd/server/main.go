@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"hawkeye/internal/config"
 	"hawkeye/internal/database"
@@ -10,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -78,10 +82,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if mobile != nil {
-		go func() { log.Fatal(mobile.ListenAndServeTLS("", "")) }()
-		log.Printf("Mobile capture only: https://%s/", mobile.Addr)
-	}
 	fmt.Println("Hawkeye http://" + addr)
 	srv := &http.Server{
 		Addr:              addr,
@@ -90,5 +90,32 @@ func main() {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Fatal(srv.ListenAndServe())
+	// Stop accepting writes before the deployment tool snapshots uploads and SQL.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	exits := make(chan error, 2)
+	go func() { exits <- srv.ListenAndServe() }()
+	if mobile != nil {
+		go func() { exits <- mobile.ListenAndServeTLS("", "") }()
+		log.Printf("Mobile capture only: https://%s/", mobile.Addr)
+	}
+	select {
+	case err = <-exits:
+	case <-ctx.Done():
+		log.Print("Shutdown requested, draining HTTP requests")
+	}
+	stop()
+	drain, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if mobile != nil {
+		if shutdownErr := mobile.Shutdown(drain); shutdownErr != nil {
+			log.Printf("Mobile shutdown: %v", shutdownErr)
+		}
+	}
+	if shutdownErr := srv.Shutdown(drain); shutdownErr != nil {
+		log.Printf("HTTP shutdown: %v", shutdownErr)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
 }
