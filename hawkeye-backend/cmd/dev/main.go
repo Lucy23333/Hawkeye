@@ -132,7 +132,7 @@ func routes(db *sql.DB) http.Handler {
 			http.Error(w, "database unavailable", 503)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"mode": marker, "ai": "disabled", "notifications": "disabled", "retention": "disabled"})
+		json.NewEncoder(w).Encode(map[string]string{"mode": marker, "version": models.Version, "ai": "disabled", "notifications": "disabled", "retention": "disabled"})
 	})
 	mux.HandleFunc("/login", handlers.LoginHandler)
 	mux.HandleFunc("/logout", handlers.LogoutHandler)

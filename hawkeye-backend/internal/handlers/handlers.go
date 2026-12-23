@@ -750,7 +750,7 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 		"status":  status,
 		"uptime":  int(time.Since(serverStart).Seconds()),
 		"queue":   len(JobQueue),
-		"version": "v11.4", "ai": ai,
+		"version": models.Version, "ai": ai,
 	})
 }
 

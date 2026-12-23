@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// Product version shared by the two HTTP entry points.
+const Version = "v1.0"
+
 // 全局时区设置
 var CstZone = time.FixedZone("CST", 8*3600)
 

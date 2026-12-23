@@ -1,7 +1,7 @@
 <Window x:Class="Hawkeye.Client.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Hawkeye Client" Height="720" Width="1040" MinHeight="640" MinWidth="920" Background="#202124">
+        Title="Hawkeye Client V1.0" Height="720" Width="1040" MinHeight="640" MinWidth="920" Background="#202124">
     <Grid Margin="14">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
