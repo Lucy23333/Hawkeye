@@ -1,0 +1,239 @@
+import {Presence} from './detection.mjs'
+
+const el = id => document.getElementById(id)
+const video = document.querySelector('video')
+const overlay = document.querySelector('canvas')
+const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
+const state = el('state'), stats = el('stats'), network = el('network')
+const id = new URLSearchParams(location.search).get('id') || 'WEB-01'
+el('device').textContent = id
+if (window.top !== window) el('back').hidden = true
+if (location.search.includes('key=')) history.replaceState(null,'','/camera?id='+encodeURIComponent(id))
+
+let current
+function tell(message, warn=false) {
+  el('notice').textContent = message
+  el('notice').classList.toggle('warn',warn)
+}
+function canvas(width,height) {
+  const c = document.createElement('canvas')
+  c.width = width
+  c.height = height
+  return c
+}
+function frame(size) {
+  const scale = Math.min(1,size/Math.max(video.videoWidth,video.videoHeight))
+  const c = canvas(Math.round(video.videoWidth*scale),Math.round(video.videoHeight*scale))
+  c.getContext('2d').drawImage(video,0,0,c.width,c.height)
+  return c
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
+const valid = run => run === current && !document.hidden
+const readable = () => video.readyState >= 2 && video.videoWidth && !video.paused
+
+async function upload(run, image, kind, count) {
+  const live = kind === 'stream'
+  const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
+  if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
+  const form = new FormData()
+  form.append('device_id',id)
+  form.append('image',blob,live?'preview.jpg':'evidence.jpg')
+  if (live) form.append('mode','stream')
+  else form.append('capture_source',kind)
+  if (kind === 'detector') form.append('person_count',String(count))
+  const csrf = document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
+  if (!csrf) throw Error('请重新登录')
+  const controller = new AbortController()
+  const timeout = setTimeout(()=>controller.abort(),live?4500:10000)
+  run.requests.add(controller)
+  try {
+    const response = await fetch(live?'/api/preview':'/upload',{
+      method:'POST',body:form,signal:controller.signal,
+      headers:{'X-CSRF-Token':csrf,Accept:'application/json'}
+    })
+    if (response.status === 401 || response.status === 403) throw Error('请检查登录状态和设备权限')
+    if (response.status === 429) throw Error('达到上传限额，请稍后再试')
+    if (!response.ok) throw Error('服务响应异常 '+response.status)
+    if (!live) return await response.json()
+  } finally {
+    clearTimeout(timeout)
+    run.requests.delete(controller)
+  }
+}
+
+async function capture(run, image, count) {
+  const manual = count === undefined
+  if (manual) snap.disabled = true
+  if (!manual) tell('检测到 '+count+' 人，正在保存抓拍…')
+  try {
+    const result = await upload(run,image,manual?'manual':'detector',count)
+    if (current !== run) return
+    if (!manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
+    const alert = result.rule.status === 'alert'
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason,alert)
+  } catch (e) {
+    if (current === run) {
+      tell('未确认保存 · '+e.message+'。请核对记录，必要时手动补拍。',true)
+      // A missing response does not prove that the server failed to save.
+      // Keep the occupancy latch until the scene has cleared.
+    }
+  } finally {
+    if (current === run && manual) snap.disabled = false
+  }
+}
+
+async function share(run) {
+  let failures = 0
+  while (current === run) {
+    if (valid(run) && preview.checked && readable()) {
+      try {
+        await upload(run,frame(640),'stream')
+        failures = 0
+        if (current === run && preview.checked) network.textContent = '正在共享 · 预览帧不保存'
+      } catch (e) {
+        if (current !== run) return
+        if (preview.checked) network.textContent = e.message+' · 预览稍后重试'
+        failures++
+      }
+    }
+    await sleep(failures?Math.min(15000,500*2**failures):500)
+  }
+}
+
+function request(worker, data, timeout) {
+  return new Promise((resolve,reject)=>{
+    const timer = setTimeout(()=>reject(Error('推理超时')),timeout)
+    worker.onmessage = ({data})=>{
+      clearTimeout(timer)
+      data.error ? reject(Error('推理失败')) : resolve(data)
+    }
+    worker.onerror = () => {
+      clearTimeout(timer)
+      reject(Error('识别模块加载失败'))
+    }
+    if (data) worker.postMessage(data,[data])
+  })
+}
+
+async function watch(run) {
+  const input = canvas(640,640)
+  const ctx = input.getContext('2d',{willReadFrequently:true})
+  const draw = overlay.getContext('2d')
+  state.textContent = '加载本地模型'
+  try {
+    run.worker = new Worker('/vision/worker.mjs',{type:'module'})
+    await request(run.worker,null,60000)
+    let lastTime = -1, lastFrame = performance.now()
+    while (current === run) {
+      if (!valid(run) || !readable() || video.currentTime === lastTime) {
+        if (valid(run) && performance.now()-lastFrame > 3000) {
+          state.textContent = '画面中断'
+          stats.textContent = '等待新画面'
+          draw.clearRect(0,0,overlay.width,overlay.height)
+          run.presence.interrupt()
+        }
+        await sleep(200)
+        continue
+      }
+      lastTime = video.currentTime
+      lastFrame = performance.now()
+      const revision = run.revision
+      const image = frame(1280)
+      const scale = 640/Math.max(image.width,image.height)
+      const dx = (640-image.width*scale)/2, dy = (640-image.height*scale)/2
+      ctx.fillStyle = '#727272'
+      ctx.fillRect(0,0,640,640)
+      ctx.drawImage(image,dx,dy,image.width*scale,image.height*scale)
+      const pixels = ctx.getImageData(0,0,640,640).data.buffer
+      const {boxes} = await request(run.worker,pixels,15000)
+      if (!valid(run) || run.revision !== revision) continue
+      overlay.width = image.width
+      overlay.height = image.height
+      draw.strokeStyle = '#73e6c7'
+      draw.lineWidth = 3/scale
+      for (const b of boxes) draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
+      const trigger = run.presence.observe(boxes.length,lastFrame)
+      state.textContent = '本机识别中'
+      stats.textContent = boxes.length ? '画面中有 '+boxes.length+' 人' :
+        (run.presence.occupied ? '正在确认离场' : '未检测到人员')
+      if (trigger) capture(run,image,boxes.length)
+      await sleep(Math.max(50,500-(performance.now()-lastFrame)))
+    }
+  } catch (e) {
+    if (current !== run) return
+    run.worker?.terminate()
+    overlay.width = 0
+    state.textContent = '自动识别不可用'
+    stats.textContent = '仅可手动抓拍'
+    tell(e.message+'。请停止后重试，或检查浏览器 WebAssembly 支持。',true)
+  }
+}
+
+function stop() {
+  const run = current
+  current = null
+  run?.worker?.terminate()
+  run?.stream?.getTracks().forEach(t=>t.stop())
+  run?.requests.forEach(r=>r.abort())
+  video.srcObject = null
+  overlay.width = 0
+  el('idle').hidden = false
+  auto.disabled = false
+  snap.disabled = true
+  start.classList.remove('on')
+  state.textContent = '未启动'
+  stats.textContent = '等待画面'
+  network.textContent = '关闭时只上传抓拍图片'
+  start.textContent = auto.checked?'开始值守':'开启相机'
+}
+
+start.onclick = async () => {
+  if (current) { stop(); return }
+  if (!/^[\w:-]{1,50}$/.test(id)) return tell('请检查设备编号',true)
+  if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
+  const run = current = {saved:0,requests:new Set(),presence:new Presence(),revision:0}
+  auto.disabled = true
+  start.classList.add('on')
+  start.textContent = '停止'
+  state.textContent = '请求摄像头权限'
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{
+      facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}
+    }})
+    if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
+    run.stream = stream
+    stream.getVideoTracks()[0].onended = ()=>{
+      if (current === run) {stop();tell('摄像头已断开，请重新启动。',true)}
+    }
+    video.srcObject = stream
+    await video.play()
+    if (current !== run) return
+    snap.disabled = false
+    el('idle').hidden = true
+    el('detail').textContent = '本次自动抓拍 0 张'
+    state.textContent = '手动模式'
+    stats.textContent = auto.checked?'准备识别':'相机已开启'
+    tell(auto.checked?'仅在前台自动识别，首次加载模型可能稍慢。':'手动模式已开启，不自动预警。')
+    share(run)
+    if (auto.checked) watch(run)
+  } catch (error) {
+    if (current !== run) return
+    stop()
+    tell('无法开启摄像头，请检查权限和设备占用。'+error.name,true)
+  }
+}
+auto.onchange = ()=>{start.textContent = auto.checked?'开始值守':'开启相机'}
+preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
+snap.onclick = ()=>{if (current && valid(current) && readable()) capture(current,frame(1280))}
+document.addEventListener('visibilitychange',()=>{
+  if (!current) return
+  current.revision++
+  current.presence.interrupt()
+  overlay.width = 0
+  if (document.hidden) state.textContent = '后台暂停'
+  else {
+    state.textContent = !auto.checked?'手动模式':stats.textContent==='仅可手动抓拍'?'自动识别不可用':'等待新画面'
+    video.play().catch(()=>tell('请停止后重新启动相机。',true))
+  }
+})
+window.addEventListener('pagehide',stop)

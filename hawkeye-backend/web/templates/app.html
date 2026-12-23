@@ -230,7 +230,7 @@
                     <div style="font-size:18px;font-weight:700;color:#fff;">NODES</div>
                 </div>
                 <div style="font-size:11px;color:var(--accent);cursor:pointer;border-bottom:1px solid var(--accent)" onclick="promptNewDevice()">
-                    [+] NEW_CONN
+                    ＋ 自动值守
                 </div>
             </div>
             
@@ -322,7 +322,7 @@
                     <label>AI_ENDPOINT</label><input id="s-ep" value="{{.AIEndpoint}}">
                     <label>ACCESS_TOKEN</label><input id="s-key" type="password" placeholder="留空保持原密钥">
                     <label>MODEL_VERSION</label><input id="s-model" value="{{.AIModel}}">
-                    <label>DEVICE_KEY</label><input id="s-device-key" value="{{.DeviceKey}}">
+                    <label>DEVICE_KEY</label><input id="s-device-key" type="password" autocomplete="new-password" placeholder="留空保持设备密钥">
                     <label>关键词（仅供参考，不触发通知）</label><input id="s-keywords" value="{{.AlertKeywords}}">
                     <label>UPLOAD_RETENTION_DAYS</label><input id="s-retention" type="number" min="1" value="{{.UploadRetentionDays}}">
                     <button class="primary">COMMIT CHANGES</button>
@@ -345,8 +345,8 @@
     </div>
     
     <div id="hud-overlay" style="position:fixed;top:0;left:0;width:100%;height:100%;background:#000;z-index:2000;display:none;">
-        <div onclick="closeHUD()" style="position:absolute;top:30px;left:20px;z-index:2001;color:#fff;background:rgba(0,0,0,0.6);padding:8px 16px;border-radius:4px;cursor:pointer;border:1px solid #333;font-family:'JetBrains Mono'"> < BACK </div>
-        <iframe id="hud-frame" style="width:100%;height:100%;border:none;"></iframe>
+        <div onclick="closeHUD()" style="position:absolute;top:20px;right:20px;z-index:2001;color:#fff;background:rgba(0,0,0,0.6);padding:8px 16px;border-radius:4px;cursor:pointer;border:1px solid #333;font-family:'JetBrains Mono'">关闭</div>
+        <iframe allow="camera" id="hud-frame" style="width:100%;height:100%;border:none;"></iframe>
     </div>
 
     <script>
@@ -354,10 +354,6 @@
             const parts = (`; ${document.cookie}`).split(`; ${name}=`);
             if (parts.length === 2) return parts.pop().split(';').shift();
             return '';
-        }
-
-        function getDeviceKey() {
-            return localStorage.getItem('deviceKey') || '';
         }
 
         function authFetch(url, options = {}) {
@@ -460,10 +456,8 @@
 
         // --- 应用逻辑 ---
         window.onload = function() {
-            if (!localStorage.getItem('deviceKey')) {
-                localStorage.setItem('deviceKey', "{{.DeviceKey}}");
-            }
-            init3D(); // 启动3D引擎
+            localStorage.removeItem('deviceKey');
+            if (window.THREE) { try { init3D(); } catch { console.warn('3D background unavailable'); } }
             switchTab(localStorage.getItem('lastTab') || 'home', false);
             fetchDevices();
         };
@@ -500,8 +494,8 @@
         function openProfileEdit() { document.getElementById('profile-overlay').style.display = 'flex'; setTimeout(()=>document.getElementById('profile-overlay').classList.add('show'), 10); }
         function closeProfileEdit() { document.getElementById('profile-overlay').classList.remove('show'); setTimeout(()=>document.getElementById('profile-overlay').style.display = 'none', 300); }
         
-        function openHUD(id) { document.getElementById('hud-frame').src = '/camera?id='+id; document.getElementById('hud-overlay').style.display = 'block'; }
-        function closeHUD() { document.getElementById('hud-overlay').style.display = 'none'; document.getElementById('hud-frame').src = ''; }
+        function openHUD(id) { document.getElementById('hud-frame').src = '/camera?id='+encodeURIComponent(id); document.getElementById('hud-overlay').style.display = 'block'; }
+        function closeHUD() { document.getElementById('hud-overlay').style.display = 'none'; document.getElementById('hud-frame').src = 'about:blank'; }
 
         //数据获取与渲染
         function fetchDevices() {
@@ -509,8 +503,6 @@
                 const c = document.getElementById('device-container');
                 document.getElementById('device-count').innerText = d.length;
                 if(!d.length) { c.innerHTML = '<div style="padding:40px;text-align:center;color:#666;font-family:\'JetBrains Mono\'">NO_SIGNAL_DETECTED</div>'; return; }
-                const deviceKey = getDeviceKey();
-                const keyParam = deviceKey ? `&device_key=${encodeURIComponent(deviceKey)}` : '';
                 c.innerHTML = d.map(dev => {
                     const safeId = escapeAttr(dev.id || '');
                     const idFragment = (dev.id || '').split('-')[1] || '00';
@@ -519,7 +511,7 @@
                         <div class="corner-tl"></div><div class="corner-br"></div>
                         <div class="device-preview">
                             <div class="live-tag">LIVE FEED</div>
-                            <img src="/api/stream?device_id=${encodeURIComponent(dev.id || '')}${keyParam}" onerror="this.style.opacity=0">
+                            <img src="/api/stream?device_id=${encodeURIComponent(dev.id || '')}" onerror="this.style.opacity=0">
                             <div class="device-id-overlay">${escapeHTML(idFragment)}</div>
                         </div>
                         <div class="device-info">
@@ -610,7 +602,7 @@
             } catch {showToast('分析请求失败');}
         }
         function ackEvent(f) { authFetch('/api/events/update', {method:'POST', body: JSON.stringify({filename: f, status: 'closed'})}).then(()=>{showToast('EVENT_ACKED'); fetchEvents();}); }
-        function promptNewDevice() { const id = prompt("INPUT DEVICE ID:", "CAM-UNIT-" + Math.floor(Math.random()*99)); if(id) window.location.href = '/camera?id='+id; }
+        function promptNewDevice() { const id = prompt("输入值守设备编号", "WEB-" + Math.floor(Math.random()*99)); if(id) window.location.href = '/camera?id='+encodeURIComponent(id); }
         
         function saveConfig() { 
             const d = {
@@ -623,7 +615,7 @@
                 admin_user:"{{.AdminUser}}"
             };
             authFetch('/settings', {method:'POST', body:JSON.stringify(d)}).then(()=>{
-                localStorage.setItem('deviceKey', document.getElementById('s-device-key').value || '');
+                document.getElementById('s-device-key').value = '';
                 closeSettings();
                 showToast('CONFIG_SAVED');
             });
@@ -642,6 +634,7 @@
         //ECharts 图表
         let chartInstance;
         function initChart() {
+            if (!window.echarts) return;
             const dom = document.getElementById('chart');
             if(!dom) return;
             chartInstance = echarts.init(dom, 'dark', {renderer: 'canvas'});
@@ -664,10 +657,7 @@
     //启动 SSE 监听
     function initAlertSystem() {
         console.log("连接报警系统...");
-        const deviceKey = getDeviceKey();
-        const sseUrl = deviceKey ? `/api/events/subscribe?device_key=${encodeURIComponent(deviceKey)}` : "/api/events/subscribe";
-        const evtSource = new EventSource(sseUrl);
-
+        const evtSource = new EventSource('/api/events/subscribe');
         evtSource.onmessage = function(event) {
             // 解析后端发来的 JSON
             const data = JSON.parse(event.data);
@@ -679,9 +669,7 @@
         };
 
         evtSource.onerror = function() {
-            console.log("连接断开，3秒后重连...");
-            evtSource.close();
-            setTimeout(initAlertSystem, 3000);
+            if (evtSource.readyState === EventSource.CLOSED) showToast('预警连接已关闭，请检查登录状态');
         };
     }
 

@@ -72,6 +72,7 @@ type rateLimiter struct {
 }
 
 var uploadLimiter = newRateLimiter(60, time.Minute)
+var previewLimiter = newRateLimiter(360, time.Minute)
 
 // 模板系统
 var templates embed.FS
@@ -139,6 +140,9 @@ func AppHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func CameraHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; base-uri 'none'")
 	renderTemplate(w, "camera.html", nil)
 }
 
@@ -158,10 +162,14 @@ func AuthMiddleware(n http.HandlerFunc) http.HandlerFunc {
 //API Handlers
 
 func StreamHandler(w http.ResponseWriter, r *http.Request) {
-	if !requireDeviceKey(w, r) {
+	if _, ok := getSession(r); !ok && !requireDeviceKey(w, r) {
 		return
 	}
 	devID := r.URL.Query().Get("device_id")
+	if devID != "" && !isSafeDeviceID(devID) {
+		http.Error(w, "Invalid device", 400)
+		return
+	}
 	if devID == "" {
 		devID = "CAM-01"
 	}
@@ -169,18 +177,48 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	ch := stream.AddViewer(devID)
 	defer stream.RemoveViewer(devID, ch)
 
-	for imgData := range ch {
-		fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(imgData))
-		w.Write(imgData)
-		w.Write([]byte("\r\n"))
+	w.Header().Set("Cache-Control", "no-store")
+	controller := http.NewResponseController(w)
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	_, sessionBound := getSession(r)
+	for {
+		if err := controller.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+			if _, valid := getSession(r); sessionBound && !valid {
+				return
+			}
+		case imgData, ok := <-ch:
+			if _, valid := getSession(r); sessionBound && !valid {
+				return
+			}
+			if !ok {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(imgData)); err != nil {
+				return
+			}
+			if _, err := w.Write(imgData); err != nil {
+				return
+			}
+			if _, err := w.Write([]byte("\r\n")); err != nil || controller.Flush() != nil {
+				return
+			}
+		}
 	}
 }
 
 func AlertSubscribeHandler(w http.ResponseWriter, r *http.Request) {
-	if !requireDeviceKey(w, r) {
-		return
+	if _, ok := getSession(r); ok {
+		stream.AlertBroker.ServeChecked(w, r, func() bool { _, valid := getSession(r); return valid })
+	} else if requireDeviceKey(w, r) {
+		stream.AlertBroker.ServeHTTP(w, r)
 	}
-	stream.AlertBroker.ServeHTTP(w, r)
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
@@ -195,16 +233,31 @@ func DevelopmentUploadHandler(w http.ResponseWriter, r *http.Request) {
 
 func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	if r.Method != "POST" {
+		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	if !requireDeviceKey(w, r) {
+	if r.Header.Get("X-Device-Key") != "" {
+		if !requireDeviceKey(w, r) {
+			return
+		}
+	} else if !requireCSRF(w, r) {
 		return
 	}
-	if !uploadLimiter.Allow(getClientIP(r)) {
+	preview := r.URL.Path == "/api/preview"
+	limiter := uploadLimiter
+	if preview {
+		limiter = previewLimiter
+	}
+	if !limiter.Allow(getClientIP(r)) {
+		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Too Many Requests", 429)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+	limit := int64(10 << 20)
+	if preview {
+		limit = 1 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		http.Error(w, "Payload too large", 413)
 		return
@@ -276,7 +329,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 	stream.BroadcastFrame(deviceID, imgData)
 
 	// 2. 纯流模式，不保存
-	if mode == "stream" {
+	if preview || mode == "stream" {
 		return
 	}
 
@@ -313,11 +366,6 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 
 	id, _ := result.LastInsertId()
 	publishAlert(id, deviceID, n, now, decision, development)
-	if development {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"id": id, "filename": n, "rule": decision})
-		return
-	}
 	if state == "queued" {
 		select {
 		case JobQueue <- AnalysisJob{Filename: n, DeviceID: deviceID}:
@@ -328,6 +376,11 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		}
 	}
 
+	if development || r.Header.Get("Accept") == "application/json" {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"id": id, "filename": n, "rule": decision})
+		return
+	}
 	fmt.Fprintf(w, "OK")
 }
 
@@ -651,9 +704,6 @@ func requireDeviceKey(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	provided := r.Header.Get("X-Device-Key")
-	if provided == "" {
-		provided = r.URL.Query().Get("device_key")
-	}
 	if provided != deviceKey {
 		http.Error(w, "Unauthorized", 401)
 		return false
@@ -662,10 +712,6 @@ func requireDeviceKey(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func getClientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		return strings.TrimSpace(parts[0])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

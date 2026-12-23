@@ -11,7 +11,7 @@ var (
 func AddViewer(deviceID string) chan []byte {
 	StreamMu.Lock()
 	defer StreamMu.Unlock()
-	ch := make(chan []byte, 10)
+	ch := make(chan []byte, 1)
 	StreamChannels[deviceID] = append(StreamChannels[deviceID], ch)
 	return ch
 }
@@ -24,6 +24,9 @@ func RemoveViewer(deviceID string, ch chan []byte) {
 	for i, c := range channels {
 		if c == ch {
 			StreamChannels[deviceID] = append(channels[:i], channels[i+1:]...)
+			if len(StreamChannels[deviceID]) == 0 {
+				delete(StreamChannels, deviceID)
+			}
 			close(c)
 			break
 		}
@@ -38,7 +41,7 @@ func BroadcastFrame(deviceID string, imgData []byte) {
 		select {
 		case ch <- imgData:
 		default:
-		
+
 		}
 	}
 }

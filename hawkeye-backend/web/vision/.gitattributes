@@ -1,0 +1,6 @@
+# Preserve vendor assets and legal notices byte-for-byte across platforms.
+*.onnx binary
+*.wasm binary
+ort*.mjs -text -diff linguist-vendored
+ThirdPartyNotices.txt -text -diff linguist-vendored
+LICENSE -text

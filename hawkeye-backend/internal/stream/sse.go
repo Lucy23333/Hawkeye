@@ -20,6 +20,11 @@ var AlertBroker = &SSEBroker{
 
 // 这是给前端连接的HTTP接口
 func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.ServeChecked(w, r, nil)
+}
+
+// Recheck long-lived browser sessions on every event and heartbeat.
+func (b *SSEBroker) ServeChecked(w http.ResponseWriter, r *http.Request, valid func() bool) {
 	// 1. 设置 SSE 专用头信息
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -45,6 +50,9 @@ func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// idle connections live without removing timeouts for slow readers.
 	controller := http.NewResponseController(w)
 	send := func(frame string) bool {
+		if valid != nil && !valid() {
+			return false
+		}
 		if err := controller.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil && err != http.ErrNotSupported {
 			return false
 		}

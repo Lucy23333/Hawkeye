@@ -40,7 +40,9 @@ func main() {
 	http.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))
 	http.HandleFunc("/login", handlers.LoginHandler)
 	http.HandleFunc("/logout", handlers.LogoutHandler)
-	http.HandleFunc("/camera", handlers.CameraHandler)
+	http.HandleFunc("/camera", handlers.AuthMiddleware(handlers.CameraHandler))
+	http.HandleFunc("/vision/", web.Vision)
+	http.HandleFunc("/api/preview", handlers.UploadHandler)
 	http.HandleFunc("/health", handlers.HealthHandler)
 
 	http.HandleFunc("/api/stream", handlers.StreamHandler)
@@ -60,7 +62,7 @@ func main() {
 
 	http.HandleFunc("/upload", handlers.UploadHandler)
 
-	http.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir("./uploads"))))
+	http.HandleFunc("/uploads/", handlers.AuthMiddleware(handlers.EvidenceHandler))
 
 	addr := os.Getenv("HAWKEYE_ADDR")
 	if addr == "" {

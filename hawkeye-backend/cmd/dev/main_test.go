@@ -53,6 +53,7 @@ func TestDevelopmentBoundaries(t *testing.T) {
 		want               int
 	}{
 		{address, "", "/", 200}, {"example.org", "", "/", 403}, {address, "https://example.org", "/upload", 403},
+		{address, "", "/camera", 302}, {address, "", "/vision/camera.mjs", 200},
 		{address, "", "/settings", 404}, {address, "", "/analyze", 404}, {address, "", "/delete", 404},
 		{address, "", "/uploads/test.jpg", 302}, {address, "", "/api/events", 302}, {address, "", "/api/devices", 302},
 	} {

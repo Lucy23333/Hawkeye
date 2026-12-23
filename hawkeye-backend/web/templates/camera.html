@@ -1,15 +1,73 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><title>HUD</title><style>body{margin:0;background:#000;overflow:hidden;font-family:monospace;color:#00f3ff}video{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;z-index:1}.hud-layer{position:absolute;top:0;left:0;width:100%;height:100%;z-index:10;pointer-events:none}.crosshair{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:200px;height:200px;border:1px solid rgba(0,243,255,0.3);border-radius:50%}.crosshair::after{content:'';position:absolute;top:50%;left:50%;width:4px;height:4px;background:#ff2a6d;transform:translate(-50%,-50%);box-shadow:0 0 10px #ff2a6d}.status-bar{position:absolute;top:20px;left:20px;font-size:12px;line-height:1.5;text-shadow:0 0 5px #00f3ff}.rec-tag{position:absolute;top:20px;right:20px;color:#ff2a6d;font-weight:bold;animation:b 1s infinite;display:none;align-items:center;gap:5px}.rec-dot{width:10px;height:10px;background:#ff2a6d;border-radius:50%}.scan-btn{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);width:70px;height:70px;background:rgba(0,0,0,0.5);border:2px solid #00f3ff;border-radius:50%;display:flex;align-items:center;justify-content:center;z-index:20;pointer-events:auto}.scan-inner{width:50px;height:50px;background:#00f3ff;border-radius:50%}.scan-btn.active .scan-inner{background:#ff2a6d;animation:p 1s infinite}
-/* Snapshot Button */
-.snap-btn{position:absolute;bottom:50px;right:40px;width:60px;height:60px;border:2px solid #fff;border-radius:50%;z-index:20;pointer-events:auto;background:rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;cursor:pointer}.snap-btn:active{background:rgba(255,255,255,0.4)}
-@keyframes b{50%{opacity:0}}@keyframes p{0%{transform:scale(1)}50%{transform:scale(0.8)}100%{transform:scale(1)}}</style></head><body><video id="video" autoplay playsinline muted></video><div class="hud-layer"><div class="crosshair"></div><div class="status-bar">ID: <span id="did">CAM-01</span><br>NET: 5G<br>STREAM: <span id="fps">0</span> FPS</div><div class="rec-tag" id="recTag"><div class="rec-dot"></div> LIVE</div></div>
-<div id="msg" style="position:absolute;bottom:125px;left:50%;transform:translateX(-50%);z-index:30;background:rgba(0,0,0,.7);border:1px solid #00f3ff;color:#00f3ff;padding:8px 12px;font-size:12px;display:none;max-width:80%;text-align:center"></div><div class="scan-btn" id="btn"><div class="scan-inner"></div></div>
-<div class="snap-btn" id="snapBtn" onclick="snapshot()">📸</div> <canvas id="canvas" style="display:none"></canvas><script>const v=document.getElementById('video'),b=document.getElementById('btn'),r=document.getElementById('recTag'),c=document.getElementById('canvas');let t=null;
-const urlParams=new URLSearchParams(window.location.search);const devId=urlParams.get('id')||'CAM-01';const deviceKey=localStorage.getItem('deviceKey')||urlParams.get('key')||'';document.getElementById('did').innerText=devId;
-function showMsg(m){const el=document.getElementById('msg');el.innerText=m;el.style.display='block';setTimeout(()=>el.style.display='none',2500)}
-if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia){navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(s=>v.srcObject=s).catch(e=>showMsg('CAMERA_ACCESS_FAILED'))}
-b.onclick=()=>{if(t){clearInterval(t);t=null;b.classList.remove('active');r.style.display='none'}else{t=setInterval(streamCap,200);b.classList.add('active');r.style.display='flex';streamCap()}};
-//Streaming (No Save)
-function streamCap(){if(!v.videoWidth){return}c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);c.toBlob(blob=>{const f=new FormData();f.append('image',blob,'stream.jpg');f.append('device_id',devId);f.append('mode','stream');const headers=deviceKey?{'X-Device-Key':deviceKey}:{ };fetch('/upload',{method:'POST',body:f,headers}).then(res=>{if(!res.ok){showMsg('UPLOAD_DENIED_'+res.status);if(t){clearInterval(t);t=null;b.classList.remove('active');r.style.display='none'}}}).catch(()=>showMsg('NETWORK_OFFLINE'))},'image/jpeg',0.5)}
-//Snapshot (Save)
-function snapshot(){if(!v.videoWidth){showMsg('CAMERA_NOT_READY');return}c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);c.toBlob(blob=>{const f=new FormData();f.append('image',blob,'evidence.jpg');f.append('capture_source','manual');f.append('device_id',devId);const headers=deviceKey?{'X-Device-Key':deviceKey}:{ };fetch('/upload',{method:'POST',body:f,headers}).then(res=>{if(!res.ok){showMsg('SNAPSHOT_FAILED_'+res.status);return}const fl=document.createElement('div');fl.style.cssText='position:fixed;top:0;left:0;width:100%;height:100%;background:#fff;z-index:99;opacity:0.8;transition:0.2s';document.body.appendChild(fl);setTimeout(()=>fl.style.opacity=0,50);setTimeout(()=>fl.remove(),250);showMsg('SNAPSHOT_SAVED')}).catch(()=>showMsg('NETWORK_OFFLINE'))},'image/jpeg',0.9)}
-</script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>自动值守 · Hawkeye</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#edf6f5;--soft:#a3b7bc;--mint:#73e6c7;--border:#2a4048}
+body{margin:0;background:#09141b;color:var(--ink);font:15px/1.6 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:clamp(20px,4vw,48px) 5vw 32px}
+header,footer,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:22px}
+strong,.mono{font:600 13px ui-monospace,monospace;letter-spacing:1px;color:var(--mint)}
+h1{font-size:clamp(23px,4vw,30px);margin:3px 0 0}
+h2{margin:0 0 6px;font-size:18px}
+small,p,footer{font-size:14px;color:var(--soft)}
+p{margin:4px 0 14px}a{color:var(--mint)}
+.grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(275px,1fr);gap:18px}
+figure,aside{position:relative;margin:0;background:#10232d;border:1px solid var(--border);border-radius:18px;overflow:hidden}
+figure{background:#050d13;min-height:330px;display:grid;place-items:center}
+video,canvas{width:100%;height:100%;position:absolute;object-fit:contain}
+canvas{pointer-events:none}
+#idle{position:relative;text-align:center;padding:36px 20px;max-width:360px}
+svg{color:var(--mint);margin-bottom:10px}
+.pill{position:absolute;left:14px;top:14px;border:1px solid #38525d;background:#0b1721e8;border-radius:20px;font-size:13px;padding:5px 12px}
+#device{position:absolute;left:18px;bottom:14px;max-width:90%;overflow-wrap:anywhere;text-shadow:0 1px 3px #000}
+aside{padding:22px;display:flex;flex-direction:column;gap:16px}
+input{accent-color:var(--mint);width:19px;height:19px;margin:0;flex-shrink:0}
+label{cursor:pointer}
+.row{padding:0 0 13px;border-bottom:1px solid var(--border)}
+#stats{color:var(--mint);font-size:18px;font-weight:600}
+.actions{margin-top:auto;flex-wrap:wrap}
+button{font:inherit;font-weight:600;cursor:pointer;border:1px solid #4c6a73;border-radius:10px;background:transparent;padding:12px 10px;color:inherit;flex:1;white-space:nowrap}
+#start{background:var(--mint);border-color:transparent;color:#062922;flex:1.4}
+#start.on{background:#523330;color:#ffcab4}
+button:disabled{cursor:default;opacity:.5}
+#notice{background:#142a35;border-radius:12px;padding:13px 17px;margin:16px 0 10px;overflow-wrap:anywhere}
+#notice.warn{border-left:4px solid #ffb575;color:#ffd4ad}
+footer{flex-wrap:wrap;gap:6px}
+@media(max-width:760px){.grid{grid-template-columns:1fr;gap:12px}figure{min-height:clamp(245px,39dvh,480px)}aside{padding:15px;gap:12px}header{margin-bottom:12px}p{margin-bottom:5px}.row{padding-bottom:8px}#notice{margin-top:12px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><strong>HAWKEYE / WEB</strong><h1>自动值守</h1></div><a id="back" href="/app">返回管理端</a></header>
+<div class="grid">
+<figure>
+  <video muted playsinline autoplay></video><canvas></canvas>
+  <div id="idle">
+    <svg width="50" height="50" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 17V7h10m18 0h10v10M5 31v10h10m18 0h10V31"/><circle cx="24" cy="23" r="10"/><circle cx="24" cy="23" r="3"/></svg>
+    <h2>摄像头待开启</h2>
+    <small>点击下方启动按钮并允许相机访问。请保持页面在前台。</small>
+  </div>
+  <span class="pill" id="state">未启动</span><span class="mono" id="device"></span>
+</figure>
+<aside>
+  <div><div id="stats">等待画面</div><small id="detail">本次自动抓拍 0 张</small></div>
+  <div>
+    <label class="row">自动识别人并抓拍<input id="auto" type="checkbox" checked></label>
+    <p>连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
+    <label class="row">共享实时预览<input id="preview" type="checkbox"></label>
+    <small id="network">关闭时只上传抓拍图片</small>
+  </div>
+  <div class="actions"><button id="start">开始值守</button><button id="snap" disabled>手动抓拍</button></div>
+</aside>
+</div>
+<div role="status" id="notice">浏览器在本机识别人。抓拍上传至 Hawkeye，服务器按布防时段判断是否预警。</div>
+<footer><span>仅使用视频 · 不录音</span><span>锁屏或切换应用会暂停检测</span></footer>
+</main>
+<script type="module" src="/vision/camera.mjs"></script>
+</body>
+</html>

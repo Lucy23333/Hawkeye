@@ -15,7 +15,6 @@ import (
 	"hawkeye/internal/models"
 	"hawkeye/internal/security"
 	"hawkeye/internal/storage"
-	"hawkeye/internal/stream"
 	"hawkeye/web"
 	"log"
 	"net/http"
@@ -138,7 +137,11 @@ func routes(db *sql.DB) http.Handler {
 	mux.HandleFunc("/login", handlers.LoginHandler)
 	mux.HandleFunc("/logout", handlers.LogoutHandler)
 	mux.HandleFunc("/upload", handlers.DevelopmentUploadHandler)
-	mux.HandleFunc("/api/events/subscribe", handlers.AuthMiddleware(stream.AlertBroker.ServeHTTP))
+	mux.HandleFunc("/api/preview", handlers.DevelopmentUploadHandler)
+	mux.HandleFunc("/api/stream", handlers.StreamHandler)
+	mux.HandleFunc("/camera", handlers.AuthMiddleware(handlers.CameraHandler))
+	mux.HandleFunc("/vision/", web.Vision)
+	mux.HandleFunc("/api/events/subscribe", handlers.AuthMiddleware(handlers.AlertSubscribeHandler))
 	mux.HandleFunc("/api/events", handlers.AuthMiddleware(handlers.EventsAPIHandler))
 	mux.HandleFunc("/api/events/update", handlers.AuthMiddleware(handlers.EventsUpdateHandler))
 	mux.HandleFunc("/api/devices", handlers.AuthMiddleware(handlers.DevicesAPIHandler))
