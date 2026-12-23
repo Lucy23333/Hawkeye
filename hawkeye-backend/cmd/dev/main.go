@@ -88,6 +88,9 @@ func serve(container bool) error {
 	if err = database.EnsureRuleSchema(db); err != nil {
 		return err
 	}
+	if err = database.EnsureTaskSchema(db); err != nil {
+		return err
+	}
 	database.DB = db
 	// Relative storage paths must never resolve to the checkout's uploads/.
 	dir := ".hawkeye-dev"
@@ -144,6 +147,8 @@ func routes(db *sql.DB) http.Handler {
 	mux.HandleFunc("/api/events/subscribe", handlers.AuthMiddleware(handlers.AlertSubscribeHandler))
 	mux.HandleFunc("/api/events", handlers.AuthMiddleware(handlers.EventsAPIHandler))
 	mux.HandleFunc("/api/events/update", handlers.AuthMiddleware(handlers.EventsUpdateHandler))
+	mux.HandleFunc("/api/queue", handlers.AuthMiddleware(handlers.QueueStatusHandler))
+	mux.HandleFunc("/api/events/history", handlers.AuthMiddleware(handlers.HistoryHandler))
 	mux.HandleFunc("/api/devices", handlers.AuthMiddleware(handlers.DevicesAPIHandler))
 	mux.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))
 	mux.HandleFunc("/uploads/", handlers.AuthMiddleware(func(w http.ResponseWriter, r *http.Request) {

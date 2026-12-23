@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>HAWKEYE | 鹰眼系统 V1.0</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
     <style>
         /* --- 核心变量 --- */
@@ -244,18 +244,17 @@
             <div class="stat-grid">
                 <div class="stat-box">
                     <div class="stat-num" id="total-count" style="color:var(--danger)">0</div>
-                    <div class="stat-label">Total Threats</div>
+                    <div class="stat-label">全部预警</div>
                     <div class="corner-tl"></div>
                 </div>
                 <div class="stat-box">
                     <div class="stat-num" id="device-count" style="color:var(--accent)">0</div>
-                    <div class="stat-label">Active Cams</div>
+                    <div class="stat-label">已登记设备</div>
                     <div class="corner-br"></div>
                 </div>
             </div>
 
-            <div id="queue-status" style="font-family:'JetBrains Mono';font-size:11px;color:#666;margin:0 0 10px 5px;">QUEUE: 0/100</div>
-
+            <div id="overview">正在加载统计…</div>
             <div style="display:grid;grid-template-columns:1fr 110px;gap:10px;margin-bottom:12px;">
                 <input id="event-search" placeholder="SEARCH EVENTS" oninput="fetchEvents()" style="margin-bottom:0;">
                 <select id="event-status" onchange="fetchEvents()" style="background:#050505;border:1px solid #333;color:var(--accent);font-family:'JetBrains Mono';font-size:12px;padding:0 10px;">
@@ -263,10 +262,6 @@
                     <option value="open">OPEN</option>
                     <option value="closed">CLOSED</option>
                 </select>
-            </div>
-
-            <div class="holo-card" style="padding:15px;height:220px;">
-                <div id="chart" style="width:100%;height:100%;"></div>
             </div>
 
             <div style="margin-top:30px;margin-bottom:10px;font-family:'JetBrains Mono';font-size:11px;color:#666;display:flex;justify-content:space-between;">
@@ -484,8 +479,7 @@
             if(tab === 'home') fetchDevices();
             if(tab === 'dash') {
                 fetchEvents();
-                fetchQueue();
-                setTimeout(initChart, 200);
+                document.dispatchEvent(new Event('hawkeye:refresh'));
             }
         }
 
@@ -549,7 +543,7 @@
             if (status) params.set('status', status);
             const url = '/api/events' + (params.toString() ? '?' + params.toString() : '');
             authFetch(url).then(r=>r.json()).then(d => {
-                document.getElementById('total-count').innerText = d.count;
+
                 document.getElementById('event-list').innerHTML = (d.events || []).map(e => 
                     `<div class="event-item" data-filename="${escapeAttr(e.Filename || '')}">
                         <a href="/uploads/${encodeURIComponent(e.Filename || '')}" target="_blank"><img src="/uploads/${encodeURIComponent(e.Filename || '')}" class="event-img"></a>
@@ -558,6 +552,7 @@
                             <div style="font-size:11px;color:#ccc;margin:2px 0">${escapeHTML((e.Rule?.reason || '历史记录') + ' · ' + (e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中')))}</div>
                             <div style="font-size:10px;color:#888;font-family:'JetBrains Mono'">STATUS: ${escapeHTML(e.Status || 'open')} • AI: ${escapeHTML(e.AnalysisStatus || 'pending')} ${e.AnalysisError ? '• ERR: ' + escapeHTML(e.AnalysisError) : ''} ${e.Tags ? '• TAGS: ' + escapeHTML(e.Tags) : ''}</div>
                             <div style="font-size:10px;color:#666;font-family:'JetBrains Mono'">${escapeHTML(e.CaptureTime || '')}</div>
+                            <button class="he-link" data-history="${Number(e.ID)}">时间线</button>
                             ${!e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
                             ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">ACK</button>` : ''}
                         </div>
@@ -583,14 +578,6 @@
             });
         }
 
-        function fetchQueue() {
-            authFetch('/api/queue').then(r=>r.json()).then(d => {
-                const el = document.getElementById('queue-status');
-                if (!el) return;
-                el.innerText = `QUEUE: ${d.length}/${d.capacity} • DONE: ${d.processed || 0} • FAIL: ${d.failed || 0}`;
-            }).catch(() => {});
-        }
-
         //功能函数
         function deleteDevice(id) { if(confirm('CONFIRM DELETION?')) authFetch('/delete_device?device_id='+encodeURIComponent(id), {method:'POST'}).then(()=>{showToast('NODE_REMOVED'); fetchDevices();}); }
         function deleteEvent(f) { if(confirm('PURGE RECORD?')) authFetch('/delete?filename='+encodeURIComponent(f), {method:'POST'}).then(()=>{showToast('LOG_PURGED'); fetchEvents();}); }
@@ -602,7 +589,13 @@
                 fetchEvents();
             } catch {showToast('分析请求失败');}
         }
-        function ackEvent(f) { authFetch('/api/events/update', {method:'POST', body: JSON.stringify({filename: f, status: 'closed'})}).then(()=>{showToast('EVENT_ACKED'); fetchEvents();}); }
+        async function ackEvent(f) {
+            try {
+                const res=await authFetch('/api/events/update',{method:'POST',body:JSON.stringify({filename:f,status:'closed'})});
+                if(!res.ok || (await res.json()).status!=='ok')throw Error();
+                showToast('已关闭');fetchEvents();document.dispatchEvent(new Event('hawkeye:refresh'));
+            }catch{showToast('未确认关闭，请刷新核对')}
+        }
         function promptNewDevice() { const id = prompt("输入值守设备编号", "WEB-" + Math.floor(Math.random()*99)); if(id) window.location.href = '/camera?id='+encodeURIComponent(id); }
         
         function saveConfig() { 
@@ -631,29 +624,6 @@
                 authFetch('/api/upload_avatar', {method:'POST', body:fd}).then(r=>r.json()).then(d=>{ if(d.status==='ok') location.reload(); });
             }
         }
-
-        //ECharts 图表
-        let chartInstance;
-        function initChart() {
-            if (!window.echarts) return;
-            const dom = document.getElementById('chart');
-            if(!dom) return;
-            chartInstance = echarts.init(dom, 'dark', {renderer: 'canvas'});
-            chartInstance.setOption({
-                backgroundColor: 'transparent',
-                grid: {top:30, bottom:20, left:40, right:10},
-                tooltip: {trigger:'axis', backgroundColor:'rgba(0,0,0,0.8)', borderColor:'#333'},
-                xAxis: {type:'category', data:['M','T','W','T','F','S','S'], axisLine:{lineStyle:{color:'#333'}}, axisLabel:{color:'#666', fontFamily:'JetBrains Mono'}},
-                yAxis: {type:'value', splitLine:{lineStyle:{color:'rgba(255,255,255,0.05)'}}, axisLabel:{color:'#666', fontFamily:'JetBrains Mono'}},
-                series: [{
-                    data:[3,1,5,2,8,4,1], type:'line', smooth:true, showSymbol:false,
-                    lineStyle:{width:3, color:'#00f3ff', shadowColor:'rgba(0,243,255,0.5)', shadowBlur:15},
-                    areaStyle:{color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0, color:'rgba(0,243,255,0.3)'}, {offset:1, color:'transparent'}])}
-                }]
-            });
-        }
-        window.addEventListener('resize', ()=>chartInstance && chartInstance.resize());
-
 
     //启动 SSE 监听
     function initAlertSystem() {
@@ -714,11 +684,12 @@
         }, 300);
         
         //同时刷新左侧的事件列表
-        fetchEvents(); 
+        fetchEvents();document.dispatchEvent(new Event('hawkeye:refresh'));
     }
 
     // 页面加载完成后启动
     window.addEventListener('load', initAlertSystem);
     </script>
+<script type="module" src="/vision/history.mjs"></script>
 </body>
 </html>

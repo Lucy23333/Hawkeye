@@ -31,9 +31,14 @@ func main() {
 	handlers.SetTemplates(web.Content)
 
 	// 启动后台 Worker 协程
-	go handlers.StartWorker()
+	if err := database.EnsureTaskSchema(database.DB); err != nil {
+		log.Fatal(err)
+	}
+	if err := handlers.ImportLegacyTasks(); err != nil {
+		log.Fatal(err)
+	}
+	handlers.StartWorkers()
 	go handlers.StartRetentionWorker()
-	handlers.RequeuePendingAnalyses()
 
 	// 3. 注册路由
 	http.HandleFunc("/", handlers.SplashHandler)
@@ -51,6 +56,7 @@ func main() {
 
 	http.HandleFunc("/api/events", handlers.AuthMiddleware(handlers.EventsAPIHandler))
 	http.HandleFunc("/api/events/update", handlers.AuthMiddleware(handlers.EventsUpdateHandler))
+	http.HandleFunc("/api/events/history", handlers.AuthMiddleware(handlers.HistoryHandler))
 	http.HandleFunc("/api/queue", handlers.AuthMiddleware(handlers.QueueStatusHandler))
 	http.HandleFunc("/api/devices", handlers.AuthMiddleware(handlers.DevicesAPIHandler))
 	http.HandleFunc("/settings", handlers.AuthMiddleware(handlers.SettingsHandler))

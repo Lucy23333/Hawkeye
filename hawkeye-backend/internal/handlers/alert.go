@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"hawkeye/internal/config"
 	"hawkeye/internal/rules"
 	"hawkeye/internal/stream"
-	"log"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -49,32 +49,37 @@ func publishAlert(id int64, device, filename string, at time.Time, d rules.Decis
 		"content": d.Reason, "image": "/uploads/" + filename, "keyword": "person", "rule": d,
 	})
 	stream.AlertBroker.Broadcast(string(data))
-	if development {
-		return
-	}
-	config.ConfigMu.RLock()
-	hook := config.AppConfig.DingWebhook
-	config.ConfigMu.RUnlock()
-	if hook != "" {
-		go sendRuleNotice(hook, id, device, at, d.Reason)
-	}
 }
 
-func sendRuleNotice(hook string, id int64, device string, at time.Time, reason string) {
+func sendRuleNotice(hook string, id int64, device string, at time.Time, reason string) string {
+	u, err := url.Parse(hook)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "invalid_endpoint"
+	}
 	body, _ := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{
 		"title": "鹰眼人员预警", "text": fmt.Sprintf("### 鹰眼人员预警 #%d\n\n设备 %s · %s\n\n%s", id, device, at.Format("2006-01-02 15:04:05"), reason),
 	}})
 	client := http.Client{Timeout: 8 * time.Second, CheckRedirect: rejectRedirect}
 	resp, err := client.Post(hook, "application/json", bytes.NewReader(body))
 	if err != nil {
-		log.Printf("event %d: notification transport failed", id)
-		return
+		return "network"
 	}
 	defer resp.Body.Close()
-	var receipt struct {
-		Code *int `json:"errcode"`
+	switch {
+	case resp.StatusCode == 429:
+		return "rate_limit"
+	case resp.StatusCode >= 500:
+		return "upstream"
+	case resp.StatusCode/100 != 2:
+		return "request_rejected"
 	}
-	if resp.StatusCode/100 != 2 || json.NewDecoder(resp.Body).Decode(&receipt) != nil || receipt.Code == nil || *receipt.Code != 0 {
-		log.Printf("event %d: notification unconfirmed", id)
+	var receipt struct{ Code *int }
+	var result map[string]json.RawMessage
+	if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result) != nil || json.Unmarshal(result["errcode"], &receipt.Code) != nil || receipt.Code == nil {
+		return "invalid_response"
 	}
+	if *receipt.Code != 0 {
+		return "request_rejected"
+	}
+	return ""
 }

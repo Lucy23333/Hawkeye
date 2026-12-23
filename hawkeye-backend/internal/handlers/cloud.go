@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"hawkeye/internal/analysis"
 	"hawkeye/internal/config"
-	"hawkeye/internal/database"
-	"hawkeye/internal/storage"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -93,33 +90,4 @@ func (p provider) describe(img []byte) analysis.Result {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return analysis.Classify(resp.StatusCode, data, err)
-}
-
-func performAnalysis(filename string) {
-	p, reason := currentProvider()
-	if reason != "" {
-		if _, err := database.DB.Exec("UPDATE events SET analysis_status='skipped',analysis_error=? WHERE filename=?", reason, filename); err != nil {
-			log.Println("could not save skipped analysis")
-		}
-		return
-	}
-	recordAnalysisProcessing(filename)
-	img, err := storage.ReadImage(filename)
-	if err != nil {
-		recordAnalysisFailure(filename, "image_unavailable")
-		return
-	}
-	result := p.describe(img)
-	if result.Failure != "" {
-		coolDown(p, result.Failure)
-		recordAnalysisFailure(filename, result.Failure)
-		return
-	}
-	if _, err = database.DB.Exec("UPDATE events SET ai_analysis=?, analysis_status='done',analysis_error='' WHERE filename=?", result.Text, filename); err != nil {
-		log.Println("analysis update failed")
-		return
-	}
-	jobStats.Lock()
-	jobStats.Processed++
-	jobStats.Unlock()
 }

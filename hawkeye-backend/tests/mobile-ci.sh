@@ -46,3 +46,16 @@ test "$(query 'SELECT COUNT(*) FROM events')" = 22
 test "$(query 'SELECT COUNT(DISTINCT event_id) FROM mobile_receipts')" = 22
 test "$(find uploads -type f -name '*.jpg' | wc -l)" = 22
 echo "22 distinct events and 22 evidence files verified"
+node "$src/tests/dashboard.cjs"
+kill "$server"
+wait "$server" || true
+server=""
+query "INSERT INTO events(filename,capture_time,device_id,analysis_status)
+ WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<150)
+ SELECT CONCAT('task-',n,'.jpg'),UTC_TIMESTAMP(),'RESTART','queued' FROM ids"
+python3 -B "$src/tests/recovery.py"
+test "$(query "SELECT COUNT(*) FROM events WHERE device_id='RESTART' AND analysis_status='done'")" = 150
+test "$(query "SELECT COUNT(*) FROM event_history WHERE kind='analysis' AND state='interrupted'")" = 1
+test "$(query "SELECT COUNT(*) FROM event_tasks WHERE state IN ('processing','queued')")" = 0
+test "$(query "SELECT COUNT(*) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND status='open'")" = 3
+echo "Database reconciliation PASS"

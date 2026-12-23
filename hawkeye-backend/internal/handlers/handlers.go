@@ -27,15 +27,6 @@ import (
 	"time"
 )
 
-type AnalysisJob struct {
-	Filename string
-	DeviceID string
-}
-
-// 定义一个带缓冲的通道，充当“任务队列”
-// 缓冲区设为 100，意味着即使 AI 挂了，也能先暂存 100 张图
-var JobQueue = make(chan AnalysisJob, 100)
-
 type sessionInfo struct {
 	CSRF    string
 	Expires time.Time
@@ -53,11 +44,6 @@ var (
 )
 
 var serverStart = time.Now()
-var jobStats = struct {
-	sync.Mutex
-	Processed int
-	Failed    int
-}{}
 
 type rateWindow struct {
 	start time.Time
@@ -361,20 +347,15 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		return
 	}
 
-	// Reserve the mobile request ID in the same transaction as its event.
-	var tx *sql.Tx
-	insert := database.DB.Exec
-	if bound != "" {
-		tx, err = database.DB.BeginTx(r.Context(), nil)
-		if err != nil {
-			mobileFail(w)
-			return
-		}
-		defer tx.Rollback()
-		if !request.reserve(w, tx, bound) {
-			return
-		}
-		insert = tx.Exec
+	// An acknowledged capture, its receipt, tasks and history commit together.
+	tx, err := database.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	defer tx.Rollback()
+	if bound != "" && !request.reserve(w, tx, bound) {
+		return
 	}
 	// 3. 抓拍模式：保存到硬盘和数据库
 	n := fmt.Sprintf("%s_%s_evidence.jpg", now.Format("20060102-150405.000000000"), security.NewToken(4))
@@ -383,6 +364,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		log.Println("image write failed:", err)
 		return
 	}
+	var p provider
 	state, reason, answer := "skipped", "", ""
 	if development {
 		if decision.Simulation != "" {
@@ -393,13 +375,13 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 			}
 		}
 	} else {
-		_, reason = currentProvider()
+		p, reason = currentProvider()
 		if reason == "" {
 			state = "queued"
 		}
 	}
 	detail, _ := json.Marshal(decision)
-	result, err := insert("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
+	result, err := tx.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
 	if err != nil {
 		http.Error(w, "Event insert failed", 500)
 		log.Println("event insert failed:", err)
@@ -407,28 +389,29 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		return
 	}
 
-	id, _ := result.LastInsertId()
-	if tx != nil {
-		if _, err = tx.Exec("UPDATE mobile_receipts SET event_id=? WHERE device_id=? AND request_id=?", id, bound, request.key); err != nil {
-			_ = storage.RemoveImage(n)
-			mobileFail(w)
-			return
-		}
-		// A transport error during commit may still mean the commit succeeded.
-		if err = tx.Commit(); err != nil {
-			mobileFail(w)
-			return
-		}
+	id, err := result.LastInsertId()
+	if err == nil {
+		err = initialTasks(tx, id, decision, development, state, reason, p)
+	}
+	if err == nil && bound != "" {
+		_, err = tx.Exec("UPDATE mobile_receipts SET event_id=? WHERE device_id=? AND request_id=?", id, bound, request.key)
+	}
+	if err != nil {
+		_ = storage.RemoveImage(n)
+		mobileFail(w)
+		return
+	}
+	// Unknown commit outcome: never delete possibly committed evidence.
+	if err = tx.Commit(); err != nil {
+		mobileFail(w)
+		return
 	}
 	publishAlert(id, deviceID, n, now, decision, development)
 	if state == "queued" {
-		select {
-		case JobQueue <- AnalysisJob{Filename: n, DeviceID: deviceID}:
-			log.Println("analysis queued:", n)
-		default:
-			recordAnalysisFailure(n, "queue full")
-			log.Println("analysis queue full:", n)
-		}
+		wake(analysisWake)
+	}
+	if !development && decision.Status == "alert" {
+		wake(noticeWake)
 	}
 
 	if development || bound != "" || r.Header.Get("Accept") == "application/json" {
@@ -442,6 +425,9 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 	query := "SELECT id, filename, capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
 	args := []interface{}{}
+	if r.URL.Query().Get("alerts") == "open" {
+		query += " AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'"
+	}
 	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
 		query += " AND status=?"
 		args = append(args, status)
@@ -671,22 +657,7 @@ func AnalyzeHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(models.AnalysisResponse{Error: why})
 		return
 	}
-	var deviceID string
-	if err := database.DB.QueryRow("SELECT device_id FROM events WHERE filename=?", fname).Scan(&deviceID); err != nil {
-		http.Error(w, "Event unavailable", 404)
-		return
-	}
-	recordAnalysisQueued(fname)
-	select {
-	case JobQueue <- AnalysisJob{Filename: fname, DeviceID: deviceID}:
-		// 成功入队
-		json.NewEncoder(w).Encode(models.AnalysisResponse{Response: "⏳ 已加入分析队列 (Queued)"})
-	default:
-		recordAnalysisFailure(fname, "queue full")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		// 队列满了 (比如积压了100个)
-		json.NewEncoder(w).Encode(models.AnalysisResponse{Error: "🔥 系统繁忙，队列已满"})
-	}
+	retryAnalysis(w, r, fname)
 }
 
 func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
@@ -710,29 +681,7 @@ func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid filename", 400)
 		return
 	}
-	if _, err := database.DB.Exec(
-		"UPDATE events SET status=COALESCE(NULLIF(?, ''), status), tags=COALESCE(NULLIF(?, ''), tags) WHERE filename=?",
-		payload.Status,
-		payload.Tags,
-		payload.Filename,
-	); err != nil {
-		http.Error(w, "Event update failed", http.StatusInternalServerError)
-		return
-	}
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-}
-
-func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
-	jobStats.Lock()
-	processed := jobStats.Processed
-	failed := jobStats.Failed
-	jobStats.Unlock()
-	json.NewEncoder(w).Encode(map[string]int{
-		"length":    len(JobQueue),
-		"capacity":  cap(JobQueue),
-		"processed": processed,
-		"failed":    failed,
-	})
+	updateEvent(w, r, payload.Filename, payload.Status, payload.Tags)
 }
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {
@@ -741,15 +690,14 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 		ai = "cloud"
 	}
 	status := "ok"
-	if database.DB == nil {
-		status = "db_error"
-	} else if err := database.DB.Ping(); err != nil {
+	var backlog int
+	if database.DB == nil || database.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM event_tasks WHERE state IN ('queued','processing')").Scan(&backlog) != nil {
 		status = "db_error"
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  status,
 		"uptime":  int(time.Since(serverStart).Seconds()),
-		"queue":   len(JobQueue),
+		"queue":   backlog,
 		"version": models.Version, "ai": ai,
 	})
 }
@@ -907,37 +855,6 @@ func newToken(size int) string {
 	return hex.EncodeToString(b)
 }
 
-func StartWorker() {
-	fmt.Println("AI 分析启动 (Worker Started)")
-	for job := range JobQueue {
-		fmt.Printf("正在处理任务: %s (设备: %s)\n", job.Filename, job.DeviceID)
-		performAnalysis(job.Filename)
-	}
-}
-
-func RequeuePendingAnalyses() {
-	if _, why := currentProvider(); why != "" {
-		return
-	}
-	rows, err := database.DB.Query("SELECT filename, IFNULL(device_id, 'CAM-01') FROM events WHERE IFNULL(analysis_status, 'pending') IN ('queued','processing','failed') AND (rule_detail IS NULL OR JSON_EXTRACT(rule_detail,'$.simulation') IS NULL) AND IFNULL(analysis_attempts, 0) < 3 ORDER BY id ASC LIMIT 50")
-	if err != nil {
-		log.Println("requeue query failed:", err)
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var job AnalysisJob
-		if err := rows.Scan(&job.Filename, &job.DeviceID); err != nil {
-			continue
-		}
-		select {
-		case JobQueue <- job:
-		default:
-			return
-		}
-	}
-}
-
 func StartRetentionWorker() {
 	cleanupOldUploads()
 	ticker := time.NewTicker(24 * time.Hour)
@@ -945,21 +862,6 @@ func StartRetentionWorker() {
 	for range ticker.C {
 		cleanupOldUploads()
 	}
-}
-
-func recordAnalysisQueued(filename string) {
-	_, _ = database.DB.Exec("UPDATE events SET analysis_status='queued', analysis_error='' WHERE filename=?", filename)
-}
-
-func recordAnalysisProcessing(filename string) {
-	_, _ = database.DB.Exec("UPDATE events SET analysis_status='processing', analysis_attempts=IFNULL(analysis_attempts,0)+1 WHERE filename=?", filename)
-}
-
-func recordAnalysisFailure(filename string, msg string) {
-	_, _ = database.DB.Exec("UPDATE events SET analysis_status='failed', analysis_error=? WHERE filename=?", msg, filename)
-	jobStats.Lock()
-	jobStats.Failed++
-	jobStats.Unlock()
 }
 
 func cleanupOldUploads() {
