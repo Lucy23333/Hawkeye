@@ -1,9 +1,10 @@
-import {Presence} from './detection.mjs'
+import {Presence,restMs} from './detection.mjs'
 
 const el = id => document.getElementById(id)
 const video = document.querySelector('video')
 const overlay = document.querySelector('canvas')
 const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
+const eco = el('eco'), strict = el('strict'), timing = el('timing')
 const state = el('state'), stats = el('stats'), network = el('network')
 const mobile = document.body.dataset.mobile
 const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
@@ -68,9 +69,11 @@ function canvas(width,height) {
   c.height = height
   return c
 }
-function frame(size) {
+function frame(size, c = document.createElement('canvas')) {
   const scale = Math.min(1,size/Math.max(video.videoWidth,video.videoHeight))
-  const c = canvas(Math.round(video.videoWidth*scale),Math.round(video.videoHeight*scale))
+  const width = Math.round(video.videoWidth*scale), height = Math.round(video.videoHeight*scale)
+  if (c.width !== width) c.width = width
+  if (c.height !== height) c.height = height
   c.getContext('2d').drawImage(video,0,0,c.width,c.height)
   return c
 }
@@ -147,10 +150,11 @@ async function capture(run, image, count) {
 
 async function share(run) {
   let failures = 0
+  const thumbnail = canvas(0,0)
   while (current === run) {
     if (valid(run) && preview.checked && readable()) {
       try {
-        await upload(run,frame(640),'stream')
+        await upload(run,frame(640,thumbnail),'stream')
         failures = 0
         if (current === run && preview.checked) network.textContent = '正在共享 · 预览帧不保存'
       } catch (e) {
@@ -159,7 +163,7 @@ async function share(run) {
         failures++
       }
     }
-    await sleep(failures?Math.min(15000,500*2**failures):500)
+    await sleep(failures?Math.min(15000,500*2**failures):(run.eco ? 1000 : 500))
   }
 }
 
@@ -179,6 +183,8 @@ function request(worker, data, timeout) {
 }
 
 async function watch(run) {
+  // toBlob snapshots the evidence before the next sample reuses this canvas.
+  const source = canvas(0,0)
   const input = canvas(640,640)
   const ctx = input.getContext('2d',{willReadFrequently:true})
   const draw = overlay.getContext('2d')
@@ -192,6 +198,7 @@ async function watch(run) {
         if (valid(run) && performance.now()-lastFrame > 3000) {
           state.textContent = '画面中断'
           stats.textContent = '等待新画面'
+          timing.textContent = ''
           draw.clearRect(0,0,overlay.width,overlay.height)
           run.presence.interrupt()
         }
@@ -201,7 +208,7 @@ async function watch(run) {
       lastTime = video.currentTime
       lastFrame = performance.now()
       const revision = run.revision
-      const image = frame(1280)
+      const image = frame(1280,source)
       const scale = 640/Math.max(image.width,image.height)
       const dx = (640-image.width*scale)/2, dy = (640-image.height*scale)/2
       ctx.fillStyle = '#727272'
@@ -210,22 +217,34 @@ async function watch(run) {
       const pixels = ctx.getImageData(0,0,640,640).data.buffer
       const {boxes} = await request(run.worker,pixels,15000)
       if (!valid(run) || run.revision !== revision) continue
-      overlay.width = image.width
-      overlay.height = image.height
+      const elapsed = performance.now()-lastFrame
+      if (overlay.width !== image.width) overlay.width = image.width
+      if (overlay.height !== image.height) overlay.height = image.height
+      draw.clearRect(0,0,overlay.width,overlay.height)
+      if (elapsed > 3000) {
+        run.presence.interrupt()
+        state.textContent = '识别延迟过高'
+        stats.textContent = '已跳过过期画面'
+        timing.textContent = '单帧耗时超过 3 秒，请降低设备负载'
+        await sleep(500)
+        continue
+      }
       draw.strokeStyle = '#73e6c7'
       draw.lineWidth = 3/scale
       for (const b of boxes) draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
       const trigger = run.presence.observe(boxes.length,lastFrame)
       run.lastResult=performance.now()
       state.textContent = '本机识别中'
+      timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       stats.textContent = boxes.length ? '画面中有 '+boxes.length+' 人' :
         (run.presence.occupied ? '正在确认离场' : '未检测到人员')
       if (trigger) capture(run,image,boxes.length)
-      await sleep(Math.max(50,500-(performance.now()-lastFrame)))
+      await sleep(restMs(performance.now()-lastFrame,run.eco))
     }
   } catch (e) {
     if (current !== run) return
     run.failed=true
+    timing.textContent = ''
     run.worker?.terminate()
     overlay.width = 0
     state.textContent = '自动识别不可用'
@@ -243,7 +262,8 @@ function stop() {
   video.srcObject = null
   overlay.width = 0
   el('idle').hidden = false
-  auto.disabled = false
+  auto.disabled = eco.disabled = strict.disabled = false
+  timing.textContent = ''
   snap.disabled = true
   start.classList.remove('on')
   state.textContent = '未启动'
@@ -256,8 +276,8 @@ start.onclick = async () => {
   if (current) { stop(); return }
   if (!/^[\w:-]{1,50}$/.test(id)) return tell('请检查设备编号',true)
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
-  const run = current = {saved:0,requests:new Set(),presence:new Presence(),revision:0}
-  auto.disabled = true
+  const run = current = {saved:0,requests:new Set(),presence:new Presence(strict.checked),eco:auto.checked && eco.checked,revision:0}
+  auto.disabled = eco.disabled = strict.disabled = true
   start.classList.add('on')
   start.textContent = '停止'
   state.textContent = '请求摄像头权限'
@@ -287,12 +307,24 @@ start.onclick = async () => {
     tell('无法开启摄像头，请检查权限和设备占用。'+error.name,true)
   }
 }
-auto.onchange = ()=>{start.textContent = auto.checked?'开始值守':'开启相机'}
+function describe() {
+  start.textContent = auto.checked?'开始值守':'开启相机'
+  el('options').hidden = !auto.checked
+  const count = strict.checked?'三':'两'
+  const rate = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
+  el('rule').textContent = auto.checked ?
+    rate+'连续'+count+'次有人时抓拍，连续空场 5 秒后可再次触发。'+
+    (eco.checked || strict.checked?'短暂经过可能漏报。':'') :
+    '仅手动抓拍，不自动识别或预警。'
+}
+auto.onchange = eco.onchange = strict.onchange = describe
+describe()
 preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
 snap.onclick = ()=>{if (current && valid(current) && readable()) capture(current,frame(1280))}
 document.addEventListener('visibilitychange',()=>{
   if (!current) return
   current.revision++
+  timing.textContent = ''
   current.presence.interrupt()
   overlay.width = 0
   if (document.hidden) state.textContent = '后台暂停'

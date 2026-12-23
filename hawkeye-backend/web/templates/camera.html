@@ -30,6 +30,10 @@ input{accent-color:var(--mint);width:19px;height:19px;margin:0;flex-shrink:0}
 label{cursor:pointer}
 .row{padding:0 0 13px;border-bottom:1px solid var(--border)}
 #stats{color:var(--mint);font-size:18px;font-weight:600}
+#options{display:grid;gap:10px;margin:0 0 14px}
+#options label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#options[hidden]{display:none}
+#timing{display:block;font-variant-numeric:tabular-nums}
 .actions{margin-top:auto;flex-wrap:wrap}
 button{font:inherit;font-weight:600;cursor:pointer;border:1px solid #4c6a73;border-radius:10px;background:transparent;padding:12px 10px;color:inherit;flex:1;white-space:nowrap}
 #start{background:var(--mint);border-color:transparent;color:#062922;flex:1.4}
@@ -55,10 +59,14 @@ footer{flex-wrap:wrap;gap:6px}
   <span class="pill" id="state">未启动</span><span class="mono" id="device"></span>
 </figure>
 <aside>
-  <div><div id="stats">等待画面</div><small id="detail">本次自动抓拍 0 张</small></div>
+  <div><div id="stats">等待画面</div><small id="detail">本次自动抓拍 0 张</small><small id="timing"></small></div>
   <div>
     <label class="row">自动识别人并抓拍<input id="auto" type="checkbox" checked></label>
-    <p>连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
+    <p id="rule">连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
+    <div id="options">
+      <label>低负载模式<input id="eco" type="checkbox" aria-describedby="rule"></label>
+      <label>连续三次确认<input id="strict" type="checkbox" aria-describedby="rule"></label>
+    </div>
     <label class="row">共享实时预览<input id="preview" type="checkbox"></label>
     <small id="network">关闭时只上传抓拍图片</small>
   </div>

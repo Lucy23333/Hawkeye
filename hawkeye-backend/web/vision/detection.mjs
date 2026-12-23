@@ -29,6 +29,13 @@ export function people({data, dims}) {
   return kept
 }
 
+// One worker request at a time. Slow devices rest between samples instead
+// of queuing more work. Leave room for jitter before the 3 s continuity limit.
+export function restMs(elapsed, eco) {
+  const interval = eco ? Math.min(2400, Math.max(1000, elapsed * 3)) : 500
+  return Math.max(50, interval - elapsed)
+}
+
 // A run of people is one event. A stalled or background camera never counts
 // as evidence that somebody left.
 export class Presence {
@@ -38,7 +45,10 @@ export class Presence {
     this.emptySince = undefined
     this.previous = undefined
   }
-  constructor() { this.interrupt() }
+  constructor(strict = false) {
+    this.required = strict ? 3 : 2
+    this.interrupt()
+  }
   observe(count, time) {
     if (time - this.previous > 3000) this.interrupt()
     this.previous = time
@@ -49,7 +59,8 @@ export class Presence {
       return false
     }
     this.emptySince = undefined
-    if (++this.hits < 2 || this.occupied) return false
+    if (this.occupied) return false
+    if (++this.hits < this.required) return false
     this.occupied = true
     return true
   }

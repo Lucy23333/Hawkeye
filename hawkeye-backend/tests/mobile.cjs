@@ -96,7 +96,45 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await a.locator('article').filter({hasText:first.id}).locator('button').click()
  await a.waitForFunction(()=>document.getElementById('list').textContent.includes('已撤销'))
  assert.equal(await upload(t,first.id,req),401)
- assert.equal((await upload(u,second.id,'b'.repeat(32))).rule.status,'alert')
+ // Use the surviving device for a real capture and receipt. Only the detector
+ // and video input are synthetic. Two hits, a miss, then a continuous visit.
+ await u.evaluate(()=>{
+   window.samples=[]
+   window.captures=[]
+   const encode=HTMLCanvasElement.prototype.toBlob
+   HTMLCanvasElement.prototype.toBlob=function(...args){
+     window.captures.push(window.samples.length)
+     return encode.apply(this,args)
+   }
+   window.Worker=class {
+     constructor(){queueMicrotask(()=>this.onmessage({data:{ready:true}}))}
+     postMessage(){
+       samples.push(performance.now())
+       const boxes=samples.length===3?[]:[{x:100,y:120,w:100,h:200}]
+       this.onmessage({data:{boxes}})
+     }
+     terminate(){}
+   }
+ })
+ assert.equal(await u.locator('#eco').isChecked(),false)
+ assert.equal(await u.locator('#strict').isChecked(),false)
+ await u.locator('#eco').check()
+ await u.locator('#strict').check()
+ assert.match(await u.locator('#rule').innerText(),/漏报/)
+ const received=u.waitForResponse(r=>r.url()===mobile+'/upload')
+ await u.locator('#start').click()
+ assert.ok(await u.locator('#strict').isDisabled())
+ const ack=await (await received).json()
+ assert.equal(ack.rule.status,'alert')
+ await u.waitForFunction(()=>window.samples.length>=8 && document.querySelector('#detail').textContent.includes('1 张'))
+ const times=await u.evaluate(()=>window.samples)
+ assert.deepEqual(await u.evaluate(()=>window.captures),[6])
+ assert.ok(times[7]-times[0]>=6600)
+ assert.match(await u.locator('#timing').innerText(),/低负载/)
+ await u.locator('#start').click()
+ assert.equal(await u.locator('#eco').isDisabled(),false)
+ assert.equal(await u.locator('#timing').innerText(),'')
+ console.log('eco, strict confirmation, automatic capture and stop PASS')
  assert.deepEqual(errors,[])
  console.log('revocation isolation PASS')
  }finally{await browser.close()}
