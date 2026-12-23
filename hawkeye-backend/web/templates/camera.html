@@ -33,6 +33,13 @@ label{cursor:pointer}
 #options{display:grid;gap:10px;margin:0 0 14px}
 #options label{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #options[hidden]{display:none}
+select,#bounds input{font:inherit;font-size:14px;background:#091a22;color:var(--ink);border:1px solid #425f69;border-radius:7px;padding:5px 7px}
+select{width:58%}
+#bounds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;color:var(--soft);font-size:13px}
+#bounds input{width:100%;height:34px;padding:3px}
+#map{position:relative;width:100%;aspect-ratio:16/9;border:1px solid #516774;background:repeating-linear-gradient(0deg,#182f38 0 1px,transparent 1px 20%),repeating-linear-gradient(90deg,#182f38 0 1px,transparent 1px 20%),#07161c;touch-action:none;cursor:crosshair;user-select:none}
+#rect{position:absolute;pointer-events:none;border:2px solid #73e6c7;background:#73e6c724}
+#map.locked{cursor:default;touch-action:auto}
 #timing{display:block;font-variant-numeric:tabular-nums}
 .actions{margin-top:auto;flex-wrap:wrap}
 button{font:inherit;font-weight:600;cursor:pointer;border:1px solid #4c6a73;border-radius:10px;background:transparent;padding:12px 10px;color:inherit;flex:1;white-space:nowrap}
@@ -66,6 +73,25 @@ footer{flex-wrap:wrap;gap:6px}
     <div id="options">
       <label>低负载模式<input id="eco" type="checkbox" aria-describedby="rule"></label>
       <label>连续三次确认<input id="strict" type="checkbox" aria-describedby="rule"></label>
+      <label>预警范围<select id="zone">
+        <option value="all">全画面</option><option value="left">左半区</option>
+        <option value="right">右半区</option><option value="lower">下半区</option>
+        <option value="center">中央区域</option><option value="custom">自定义矩形</option>
+      </select></label>
+      <div id="region" hidden>
+        <div id="map" aria-hidden="true"><div id="rect"></div></div>
+        <div id="bounds">
+          <label>左 %<input type="number" id="left" min="0" max="99" step="1" required></label>
+          <label>上 %<input type="number" id="top" min="0" max="99" step="1" required></label>
+          <label>右 %<input type="number" id="right" min="1" max="100" step="1" required></label>
+          <label>下 %<input type="number" id="bottom" min="1" max="100" step="1" required></label>
+        </div>
+        <small id="zoneHint">拖动示意图或输入边界。按人框底边中点判断，抓拍仍保留全图。</small>
+      </div>
+      <label>最短停留<select id="dwell">
+        <option value="0">确认后立即</option><option value="3">3 秒</option>
+        <option value="5">5 秒</option><option value="10">10 秒</option>
+      </select></label>
     </div>
     <label class="row">共享实时预览<input id="preview" type="checkbox"></label>
     <small id="network">关闭时只上传抓拍图片</small>

@@ -97,7 +97,8 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await a.waitForFunction(()=>document.getElementById('list').textContent.includes('已撤销'))
  assert.equal(await upload(t,first.id,req),401)
  // Use the surviving device for a real capture and receipt. Only the detector
- // and video input are synthetic. Two hits, a miss, then a continuous visit.
+ // and video input are synthetic. Three outside samples, a short entry,
+ // one outside sample, then a continuous visit on the right.
  await u.evaluate(()=>{
    window.samples=[]
    window.captures=[]
@@ -110,7 +111,8 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
      constructor(){queueMicrotask(()=>this.onmessage({data:{ready:true}}))}
      postMessage(){
        samples.push(performance.now())
-       const boxes=samples.length===3?[]:[{x:100,y:120,w:100,h:200}]
+       const boxes=[{x:100,y:120,w:100,h:200}]
+       if (samples.length>3 && samples.length!==6) boxes.push({x:400,y:120,w:100,h:200})
        this.onmessage({data:{boxes}})
      }
      terminate(){}
@@ -118,23 +120,49 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  })
  assert.equal(await u.locator('#eco').isChecked(),false)
  assert.equal(await u.locator('#strict').isChecked(),false)
+ assert.equal(await u.locator('#zone').inputValue(),'all')
+ assert.equal(await u.locator('#dwell').inputValue(),'0')
+ await u.locator('#zone').selectOption('custom')
+ await u.locator('#map').scrollIntoViewIfNeeded()
+ const region=await u.locator('#map').boundingBox()
+ await u.mouse.move(region.x+region.width*.8,region.y+region.height*.8)
+ await u.mouse.down()
+ await u.mouse.move(region.x+region.width*.2,region.y+region.height*.2,{steps:3})
+ await u.mouse.up()
+ assert.ok(Math.abs(Number(await u.locator('#left').inputValue())-20)<=1)
+ assert.ok(Math.abs(Number(await u.locator('#bottom').inputValue())-80)<=1)
+ await u.locator('#left').fill('90')
+ await u.locator('#start').click()
+ assert.match(await u.locator('#notice').innerText(),/范围无效/)
+ assert.equal(await u.evaluate(()=>window.samples.length),0)
+ await u.locator('#zone').selectOption('right')
+ assert.equal(await u.locator('#left').inputValue(),'50')
+ await u.locator('#dwell').selectOption('3')
  await u.locator('#eco').check()
  await u.locator('#strict').check()
  assert.match(await u.locator('#rule').innerText(),/漏报/)
  const received=u.waitForResponse(r=>r.url()===mobile+'/upload')
  await u.locator('#start').click()
  assert.ok(await u.locator('#strict').isDisabled())
+ assert.ok(await u.locator('#zone').isDisabled())
+ assert.ok(await u.locator('#dwell').isDisabled())
  const ack=await (await received).json()
  assert.equal(ack.rule.status,'alert')
- await u.waitForFunction(()=>window.samples.length>=8 && document.querySelector('#detail').textContent.includes('1 张'))
+ await u.waitForFunction(()=>window.samples.length>=window.captures[0]+2 && document.querySelector('#detail').textContent.includes('1 张'))
  const times=await u.evaluate(()=>window.samples)
- assert.deepEqual(await u.evaluate(()=>window.captures),[6])
+ const shots=await u.evaluate(()=>window.captures)
+ assert.equal(shots.length,1)
+ assert.ok(shots[0]>=9 && times[shots[0]-1]-times[6]>=2980)
+ assert.match(await u.locator('#stats').innerText(),/区域内 1 人/)
+ assert.ok(await u.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  assert.ok(times[7]-times[0]>=6600)
  assert.match(await u.locator('#timing').innerText(),/低负载/)
  await u.locator('#start').click()
  assert.equal(await u.locator('#eco').isDisabled(),false)
+ assert.equal(await u.locator('#zone').isDisabled(),false)
+ assert.equal(await u.locator('#dwell').isDisabled(),false)
  assert.equal(await u.locator('#timing').innerText(),'')
- console.log('eco, strict confirmation, automatic capture and stop PASS')
+ console.log('zone, dwell, eco, strict confirmation, automatic capture and stop PASS')
  assert.deepEqual(errors,[])
  console.log('revocation isolation PASS')
  }finally{await browser.close()}

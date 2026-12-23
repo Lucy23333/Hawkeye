@@ -1,4 +1,4 @@
-import {Presence,restMs} from './detection.mjs'
+import {Presence,restMs,inZone} from './detection.mjs'
 
 const el = id => document.getElementById(id)
 const video = document.querySelector('video')
@@ -11,6 +11,63 @@ const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
 el('device').textContent = id
 if (window.top !== window) el('back').hidden = true
 if (location.search.includes('key=')) history.replaceState(null,'','/camera?id='+encodeURIComponent(id))
+
+const zone = el('zone'), dwell = el('dwell'), map = el('map')
+const edges = ['left','top','right','bottom'].map(el)
+const presets = {left:[0,0,50,100],right:[50,0,100,100],lower:[0,50,100,100],center:[25,25,75,75]}
+const zoneHelp = el('zoneHint').textContent
+function readZone() {
+  if (!auto.checked || zone.value === 'all') return null
+  const [left,top,right,bottom] = edges.map(input=>input.valueAsNumber/100)
+  if (edges.some(input=>!input.validity.valid) || !(left<right && top<bottom)) return false
+  return {left,top,right,bottom}
+}
+function showZone() {
+  const bounds = readZone()
+  el('region').hidden = bounds === null
+  el('rect').hidden = !bounds
+  el('zoneHint').textContent = bounds === false ? '请输入 0 至 100 的整数。左边界需小于右边界，上边界需小于下边界。' : zoneHelp
+  if (!bounds) return
+  const {left,top,right,bottom} = bounds
+  Object.assign(el('rect').style,{
+    left:left*100+'%',top:top*100+'%',width:(right-left)*100+'%',height:(bottom-top)*100+'%'
+  })
+}
+function setBounds(values) {
+  edges.forEach((input,i)=>input.value=values[i])
+  showZone()
+}
+function lockRules(locked) {
+  for (const control of [auto,eco,strict,zone,dwell,...edges]) control.disabled = locked
+  map.classList.toggle('locked',locked)
+  drag = null
+}
+let drag
+function point(event) {
+  const r = map.getBoundingClientRect()
+  const pct = v=>Math.max(0,Math.min(100,Math.round(v*100)))
+  return [pct((event.clientX-r.left)/r.width),pct((event.clientY-r.top)/r.height)]
+}
+map.onpointerdown = e=>{
+  if (zone.disabled || !e.isPrimary || e.button !== 0) return
+  map.setPointerCapture(e.pointerId)
+  drag = {id:e.pointerId,origin:point(e)}
+}
+map.onpointermove = e=>{
+  if (!drag || drag.id !== e.pointerId) return
+  const [x,y] = drag.origin, [u,v] = point(e)
+  if (x===u || y===v) return
+  zone.value = 'custom'
+  setBounds([Math.min(x,u),Math.min(y,v),Math.max(x,u),Math.max(y,v)])
+}
+map.onlostpointercapture = ()=>{drag=null}
+zone.onchange = ()=>{
+  if (presets[zone.value]) setBounds(presets[zone.value])
+  else if (zone.value==='custom' && !readZone()) setBounds(presets.center)
+  describe()
+}
+for (const input of edges) input.oninput = ()=>{zone.value='custom';showZone()}
+dwell.onchange = ()=>describe()
 
 let current
 let queue
@@ -229,16 +286,34 @@ async function watch(run) {
         await sleep(500)
         continue
       }
-      draw.strokeStyle = '#73e6c7'
       draw.lineWidth = 3/scale
-      for (const b of boxes) draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
-      const trigger = run.presence.observe(boxes.length,lastFrame)
+      if (run.zone) {
+        const {left,top,right,bottom} = run.zone
+        draw.strokeStyle = '#ffd281'
+        draw.setLineDash([9/scale,5/scale])
+        draw.strokeRect(left*image.width,top*image.height,(right-left)*image.width,(bottom-top)*image.height)
+        draw.setLineDash([])
+      }
+      let count = 0
+      for (const b of boxes) {
+        const inside = inZone(b,run.zone,dx,dy)
+        if (inside) count++
+        draw.strokeStyle = inside?'#73e6c7':'#93a4af'
+        draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
+      }
+      const trigger = run.presence.observe(count,lastFrame)
       run.lastResult=performance.now()
       state.textContent = '本机识别中'
       timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
-      stats.textContent = boxes.length ? '画面中有 '+boxes.length+' 人' :
-        (run.presence.occupied ? '正在确认离场' : '未检测到人员')
-      if (trigger) capture(run,image,boxes.length)
+      const p = run.presence
+      if (count) {
+        const remaining = Math.ceil((p.dwellMs-(lastFrame-p.since))/1000)
+        const progress = p.occupied ? '' : remaining>0 ? ' · 还需 '+remaining+' 秒' : ' · 确认中'
+        stats.textContent = (run.zone?'区域内 ':'画面中有 ')+count+' 人'+progress
+      } else {
+        stats.textContent = p.occupied?'正在确认离场':boxes.length?'人员在区域外':'未检测到人员'
+      }
+      if (trigger) capture(run,image,count)
       await sleep(restMs(performance.now()-lastFrame,run.eco))
     }
   } catch (e) {
@@ -262,7 +337,7 @@ function stop() {
   video.srcObject = null
   overlay.width = 0
   el('idle').hidden = false
-  auto.disabled = eco.disabled = strict.disabled = false
+  lockRules(false)
   timing.textContent = ''
   snap.disabled = true
   start.classList.remove('on')
@@ -276,8 +351,11 @@ start.onclick = async () => {
   if (current) { stop(); return }
   if (!/^[\w:-]{1,50}$/.test(id)) return tell('请检查设备编号',true)
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
-  const run = current = {saved:0,requests:new Set(),presence:new Presence(strict.checked),eco:auto.checked && eco.checked,revision:0}
-  auto.disabled = eco.disabled = strict.disabled = true
+  const bounds = readZone()
+  if (bounds === false) return tell('预警范围无效，请检查四个边界。',true)
+  const run = current = {saved:0,requests:new Set(),zone:bounds,revision:0,
+    presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
+  lockRules(true)
   start.classList.add('on')
   start.textContent = '停止'
   state.textContent = '请求摄像头权限'
@@ -310,11 +388,14 @@ start.onclick = async () => {
 function describe() {
   start.textContent = auto.checked?'开始值守':'开启相机'
   el('options').hidden = !auto.checked
+  showZone()
   const count = strict.checked?'三':'两'
+  const scope = zone.value==='all'?'画面':'区域'
+  const wait = dwell.value==='0'?'':'且停留满 '+dwell.value+' 秒'
   const rate = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
   el('rule').textContent = auto.checked ?
-    rate+'连续'+count+'次有人时抓拍，连续空场 5 秒后可再次触发。'+
-    (eco.checked || strict.checked?'短暂经过可能漏报。':'') :
+    rate+scope+'内连续'+count+'次有人'+wait+'时抓拍，连续空场 5 秒后可再次触发。'+
+    (eco.checked || strict.checked || wait?'短暂经过可能漏报。':'') :
     '仅手动抓拍，不自动识别或预警。'
 }
 auto.onchange = eco.onchange = strict.onchange = describe

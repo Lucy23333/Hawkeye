@@ -36,16 +36,28 @@ export function restMs(elapsed, eco) {
   return Math.max(50, interval - elapsed)
 }
 
+// The worker sees a square letterboxed image. Compare the bottom centre of
+// each person with the selected rectangle in original video coordinates.
+export function inZone(box, zone, dx, dy) {
+  if (!zone) return true
+  if (box.y >= 640-dy || box.y+box.h < dy) return false
+  const x = (box.x + box.w/2 - dx)/(640 - 2*dx)
+  const y = Math.min(1,(box.y + box.h - dy)/(640 - 2*dy))
+  return x >= zone.left && x <= zone.right && y >= zone.top && y <= zone.bottom
+}
+
 // A run of people is one event. A stalled or background camera never counts
 // as evidence that somebody left.
 export class Presence {
   occupied = false
   interrupt() {
     this.hits = 0
+    this.since = undefined
     this.emptySince = undefined
     this.previous = undefined
   }
-  constructor(strict = false) {
+  constructor(strict = false, dwellMs = 0) {
+    this.dwellMs = dwellMs
     this.required = strict ? 3 : 2
     this.interrupt()
   }
@@ -54,13 +66,15 @@ export class Presence {
     this.previous = time
     if (!count) {
       this.hits = 0
+      this.since = undefined
       this.emptySince ??= time
       if (time - this.emptySince >= 5000) this.occupied = false
       return false
     }
     this.emptySince = undefined
     if (this.occupied) return false
-    if (++this.hits < this.required) return false
+    this.since ??= time
+    if (++this.hits < this.required || time - this.since < this.dwellMs) return false
     this.occupied = true
     return true
   }
