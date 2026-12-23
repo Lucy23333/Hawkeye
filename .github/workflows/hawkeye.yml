@@ -1,0 +1,68 @@
+name: Hawkeye checks
+
+on:
+  push:
+    branches: [main]
+    paths: &sources
+      - 'hawkeye-backend/cmd/**'
+      - 'hawkeye-backend/internal/**'
+      - 'hawkeye-backend/web/**'
+      - 'hawkeye-backend/tests/**'
+      - 'hawkeye-backend/migrations/**'
+      - 'hawkeye-backend/vendor/**'
+      - 'hawkeye-backend/go.*'
+      - 'hawkeye-backend/dev-identity.sql'
+      - '.github/workflows/hawkeye.yml'
+  pull_request:
+    paths: *sources
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: hawkeye-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, mobile]
+    defaults:
+      run:
+        working-directory: hawkeye-backend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /hawkeye-backend/cmd/
+            /hawkeye-backend/internal/
+            /hawkeye-backend/web/
+            /hawkeye-backend/tests/
+            /hawkeye-backend/migrations/
+            /hawkeye-backend/vendor/
+            /hawkeye-backend/go.mod
+            /hawkeye-backend/go.sum
+            /hawkeye-backend/dev-identity.sql
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Backend, browser rules and cross-platform builds
+        if: matrix.suite == 'unit'
+        run: |
+          node --test tests/vision.test.mjs
+          for module in web/vision/*.mjs; do node --check "$module"; done
+          go test -race -count=1 -mod=vendor ./...
+          go vet -mod=vendor ./...
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor ./cmd/...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=vendor ./cmd/...
+      - name: Two browser clients, MySQL and offline recovery
+        if: matrix.suite == 'mobile'
+        run: bash tests/mobile-ci.sh
