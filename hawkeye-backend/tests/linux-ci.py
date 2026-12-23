@@ -115,8 +115,16 @@ def export(snapshot):
     pictures = [name for name in files if name.startswith("uploads/")]
     assert len(pictures) == 1 and files[pictures[0]] == hashlib.sha256(png()).hexdigest()
     assert set(files) == {"database.sql","manifest.json",pictures[0]}
-    sql = (snapshot/"database.sql").read_bytes()
-    assert all(value.encode() not in sql for key,value in credentials().items() if key!="ADMIN_USER")
+    # The rule JSON legitimately contains the schedule ("always"). Check
+    # actual secrets, including individual DB passwords, across all files.
+    app_env = credentials()
+    db_env = dict(line.split("=",1) for line in (state/"db.env").read_text().splitlines())
+    private = (app_env["ADMIN_PASS"], app_env["DEVICE_KEY"], app_env["HAWKEYE_DSN"],
+               db_env["MYSQL_PASSWORD"], db_env["MYSQL_ROOT_PASSWORD"])
+    assert all(private)
+    for name in files:
+        payload = (snapshot/name).read_bytes()
+        assert not any(value.encode() in payload for value in private), "Credential in output"
     data = {name:base64.b64encode((snapshot/name).read_bytes()).decode() for name in files}
     encoded = base64.b64encode(zlib.compress(json.dumps(data).encode())).decode()
     assert len(encoded) < 50000
