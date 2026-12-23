@@ -50,6 +50,9 @@ node "$src/tests/dashboard.cjs"
 kill "$server"
 wait "$server" || true
 server=""
+query "INSERT INTO events(filename,capture_time,device_id,analysis_status) VALUES ('missing.jpg',NULL,'INCOMPLETE','queued')"
+export INCOMPLETE_ID
+INCOMPLETE_ID=$(query "SELECT id FROM events WHERE device_id='INCOMPLETE'")
 query "INSERT INTO events(filename,capture_time,device_id,analysis_status)
  WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<150)
  SELECT CONCAT('task-',n,'.jpg'),UTC_TIMESTAMP(),'RESTART','queued' FROM ids"

@@ -29,7 +29,7 @@ dialog.id='he-log'
 dialog.setAttribute('aria-label','事件处置时间线')
 document.body.append(dialog)
 const names={event:'事件',rule:'规则',notice:'通知',analysis:'分析',admin:'管理端',received:'服务器接收',alert:'人员预警',clear:'空场',review:'人工复核',unarmed:'未布防',skipped:'跳过',queued:'排队',processing:'执行中',failed:'失败',done:'完成',interrupted:'上次执行中断',closed:'已关闭',open:'待处理',retry:'手动重试分析',tagged:'更新标签'}
-const reasons={disabled:'未开启',attempt_limit:'达到尝试上限',network:'网络异常',timeout:'请求超时',rate_limit:'请求受限',upstream:'上游服务异常',auth:'凭证或权限异常',invalid_endpoint:'服务地址异常',not_configured:'配置不完整',invalid_response:'回执无效',request_rejected:'请求被拒',image_unavailable:'证据不可用',destination_changed:'目标已更改',lease_expired:'处理期限已过',model_or_endpoint:'模型或服务地址异常'}
+const reasons={invalid_rule:'规则或接收时间异常',disabled:'未开启',attempt_limit:'达到尝试上限',network:'网络异常',timeout:'请求超时',rate_limit:'请求受限',upstream:'上游服务异常',auth:'凭证或权限异常',invalid_endpoint:'服务地址异常',not_configured:'配置不完整',invalid_response:'回执无效',request_rejected:'请求被拒',image_unavailable:'证据不可用',destination_changed:'目标已更改',lease_expired:'处理期限已过',model_or_endpoint:'模型或服务地址异常'}
 async function get(path){
  const response=await fetch(path,{cache:'no-store'})
  if(!response.ok||response.redirected)throw Error('请检查登录与服务状态')
@@ -89,6 +89,7 @@ async function summary(){
   const max=Math.max(1,...d.counts)
   d.counts.forEach((n,i)=>{
    const column=text('div',n)
+   column.style.overflowWrap='anywhere'
    const bar=el('i')
    bar.style.height=(n?Math.max(2,48*n/max):0)+'px'
    column.append(bar,text('span',d.dates[i].slice(5)))

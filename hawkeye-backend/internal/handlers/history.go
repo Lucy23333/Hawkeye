@@ -109,7 +109,7 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid event", 400)
 		return
 	}
-	var at time.Time
+	var at sql.NullTime
 	var state string
 	err = database.DB.QueryRowContext(r.Context(), "SELECT capture_time,COALESCE(status,'open') FROM events WHERE id=?", id).Scan(&at, &state)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -121,7 +121,11 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const layout = "2006-01-02 15:04:05"
-	steps := []step{{Time: at.In(models.CstZone).Format(layout), Kind: "event", State: "received"}}
+	received := "时间不详"
+	if at.Valid && !at.Time.IsZero() {
+		received = at.Time.In(models.CstZone).Format(layout)
+	}
+	steps := []step{{Time: received, Kind: "event", State: "received"}}
 	rows, err := database.DB.QueryContext(r.Context(), "SELECT at_sec,kind,state,attempt,reason FROM event_history WHERE event_id=? ORDER BY seq", id)
 	if err != nil {
 		mobileFail(w)

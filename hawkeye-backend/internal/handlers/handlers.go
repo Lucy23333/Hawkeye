@@ -423,7 +423,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 }
 
 func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
-	query := "SELECT id, filename, capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
+	query := "SELECT id, IFNULL(filename,''), capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
 	args := []interface{}{}
 	if r.URL.Query().Get("alerts") == "open" {
 		query += " AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'"
@@ -452,14 +452,17 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 	var events []models.Event
 	for rows.Next() {
 		var e models.Event
-		var t time.Time
+		var t sql.NullTime
 		var rule []byte
 		if err := rows.Scan(&e.ID, &e.Filename, &t, &e.AIAnalysis, &e.DeviceID, &e.Status, &e.Tags, &e.AnalysisStatus, &e.AnalysisError, &e.AnalysisAttempts, &rule); err != nil {
 			http.Error(w, "Event decode failed", 500)
 			return
 		}
 		e.Rule = rule
-		e.CaptureTime = t.In(models.CstZone).Format("15:04:05")
+		e.CaptureTime = "时间不详"
+		if t.Valid && !t.Time.IsZero() {
+			e.CaptureTime = t.Time.In(models.CstZone).Format("15:04:05")
+		}
 		events = append(events, e)
 	}
 	if rows.Err() != nil {

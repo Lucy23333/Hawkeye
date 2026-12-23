@@ -123,6 +123,10 @@ try:
     until(lambda: get("/health")["status"] == "ok", 15)
     assert post("/login", {"username": "testadmin", "password": env["ADMIN_PASS"]}) == b"OK"
     until(lambda: get("/api/queue")["processed"] == 150, 100)
+    incomplete = get("/api/events/history?id="+env["INCOMPLETE_ID"])["steps"]
+    assert incomplete[0]["Time"] == "时间不详"
+    assert incomplete[-1]["State"] == "failed" and incomplete[-1]["Reason"] == "image_unavailable"
+    print("Incomplete legacy row isolated PASS")
     assert not receipts, "old captures must not emit alerts at startup"
     print("150 legacy tasks recovered after forced process death during analysis")
     first = upload("RECOVER")
@@ -139,10 +143,10 @@ try:
     assert len(receipts) == 3
     assert len(get("/api/events")["events"]) == 100
     stats = get("/api/queue")
-    assert stats["total"] == 174 and stats["processed"] == 152
+    assert stats["total"] == 175 and stats["processed"] == 152 and stats["failed"] == 1
     assert stats["alerts"] == 4 and stats["pending"] == 3 and sum(stats["counts"]) == 4
     assert len(get("/api/events?alerts=open")["events"]) == 3
-    print("503 retry, rejected receipt, idempotent close, history, 174 rows and seven-day totals PASS")
+    print("503 retry, rejected receipt, idempotent close, history, 175 rows and seven-day totals PASS")
 finally:
     release.set()
     server.terminate()

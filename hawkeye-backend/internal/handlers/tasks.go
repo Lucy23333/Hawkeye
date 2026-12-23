@@ -90,7 +90,7 @@ type task struct {
 	kind, token, filename, device string
 	target, detail                []byte
 	attempt                       int
-	at                            time.Time
+	at                            sql.NullTime
 }
 
 func claim(kind string) (task, error) {
@@ -199,6 +199,9 @@ func (j task) finish(answer, reason string) error {
 
 func (j task) run(p provider) error {
 	if j.kind == "notice" {
+		if !j.at.Valid || j.at.Time.IsZero() {
+			return j.finish("", "invalid_rule")
+		}
 		hook := webhook()
 		if hook == "" || !bytes.Equal(j.target, destination(hook)) {
 			return j.finish("", "destination_changed")
@@ -207,7 +210,7 @@ func (j task) run(p provider) error {
 		if json.Unmarshal(j.detail, &d) != nil || d.Status != "alert" || d.Simulation != "" {
 			return j.finish("", "invalid_rule")
 		}
-		return j.finish("", sendRuleNotice(hook, j.id, j.device, j.at, d.Reason))
+		return j.finish("", sendRuleNotice(hook, j.id, j.device, j.at.Time, d.Reason))
 	}
 	if !bytes.Equal(j.target, p.target()) {
 		return j.finish("", "destination_changed")
