@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS events (
   tags VARCHAR(255) DEFAULT '',
   analysis_status VARCHAR(20) DEFAULT 'pending',
   analysis_error TEXT,
+  rule_detail JSON NULL,
   analysis_attempts INT DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_events_capture_time (capture_time),

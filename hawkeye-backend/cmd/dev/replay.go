@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hawkeye/internal/analysis"
 	"hawkeye/internal/models"
+	"hawkeye/internal/rules"
 	"image"
 	"image/color"
 	"image/draw"
@@ -149,7 +151,7 @@ func request(c *http.Client, method, path, typ string, body io.Reader) ([]byte, 
 	return io.ReadAll(io.LimitReader(resp.Body, 11<<20))
 }
 
-func play(path string, speed float64, check bool) error {
+func play(path string, speed float64, check bool, simulate string) error {
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Timeout: 12 * time.Second, Jar: jar, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer c.CloseIdleConnections()
@@ -167,6 +169,20 @@ func play(path string, speed float64, check bool) error {
 	if speed != 0 && (math.IsNaN(speed) || speed < 0.1 || speed > 100) {
 		return fmt.Errorf("speed must be 0 or 0.1..100")
 	}
+	state := "skipped"
+	var expected analysis.Result
+	if simulate != "" {
+		var ok bool
+		expected, ok = analysis.Simulate(simulate)
+		if !ok {
+			return fmt.Errorf("invalid simulation: %s", simulate)
+		}
+		state = "done"
+		if expected.Failure != "" {
+			state = "failed"
+		}
+	}
+	hits := 0
 	s, err := loadScenario(path)
 	if err != nil {
 		return err
@@ -201,6 +217,9 @@ func play(path string, speed float64, check bool) error {
 		if err = m.WriteField("replay", string(meta)); err != nil {
 			return err
 		}
+		if err = m.WriteField("simulate", simulate); err != nil {
+			return err
+		}
 		if err = m.Close(); err != nil {
 			return err
 		}
@@ -227,8 +246,18 @@ func play(path string, speed float64, check bool) error {
 			return fmt.Errorf("event %d missing", ack.ID)
 		}
 		e := result.Events[0]
-		if e.ID != ack.ID || e.Filename != ack.Filename || e.DeviceID != s.Device || e.AnalysisStatus != "skipped" || e.Tags != string(meta) {
+		if e.ID != ack.ID || e.Filename != ack.Filename || e.DeviceID != s.Device || e.AnalysisStatus != state || e.AnalysisError != expected.Failure || e.AIAnalysis != expected.Text || e.Tags != string(meta) {
 			return fmt.Errorf("event %d mismatch", ack.ID)
+		}
+		var rule rules.Decision
+		if json.Unmarshal(e.Rule, &rule) != nil || rule.Source != "replay" || rule.People != len(f.Boxes) || rule.Simulation != simulate || rule.Reason == "" {
+			return fmt.Errorf("invalid rule receipt for event %d", e.ID)
+		}
+		if rule.Window == "always" && (rule.Status == "alert") != (len(f.Boxes) > 0) {
+			return fmt.Errorf("wrong alert decision for event %d", e.ID)
+		}
+		if rule.Status == "alert" {
+			hits++
 		}
 		saved, err := request(c, "GET", "/uploads/"+e.Filename, "", nil)
 		if err != nil {
@@ -237,8 +266,8 @@ func play(path string, speed float64, check bool) error {
 		if !bytes.Equal(saved, img) {
 			return fmt.Errorf("image mismatch for event %d", e.ID)
 		}
-		fmt.Printf("%d ms  device=%s  boxes=%d  event=%d  verified\n", f.MS, s.Device, len(f.Boxes), ack.ID)
+		fmt.Printf("%d ms  device=%s  boxes=%d  event=%d  rule=%s ai=%s %s verified\n", f.MS, s.Device, len(f.Boxes), ack.ID, rule.Status, e.AnalysisStatus, e.AnalysisError)
 	}
-	fmt.Printf("PASS %d/%d  %s/\n", len(s.Frames), len(s.Frames), endpoint)
+	fmt.Printf("PASS %d/%d  alerts=%d  %s/\n", len(s.Frames), len(s.Frames), hits, endpoint)
 	return nil
 }

@@ -31,8 +31,11 @@ case "${1:-demo}" in
   replay)
     compose exec -T app hawkeye-dev -replay
     ;;
+  simulate)
+    compose exec -T app hawkeye-dev -simulate "${2:-401}" -speed 0
+    ;;
   status) compose ps ;;
   logs) compose logs --tail=100 app ;;
   stop) compose down ;;
-  *) echo 'Usage: sh dev.sh [demo|up|db|replay|status|logs|stop]' >&2; exit 2 ;;
+  *) echo 'Usage: sh dev.sh [demo|up|db|replay|simulate|status|logs|stop]' >&2; exit 2 ;;
 esac

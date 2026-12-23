@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 )
 
 // 定义广播站
@@ -17,16 +18,15 @@ var AlertBroker = &SSEBroker{
 	Clients: make(map[chan string]bool),
 }
 
-//这是给前端连接的HTTP接口
+// 这是给前端连接的HTTP接口
 func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. 设置 SSE 专用头信息
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	// 2. 为这个连接创建一个专属频道
-	msgChan := make(chan string)
+	msgChan := make(chan string, 16)
 
 	// 3. 把新听众加入列表
 	b.mu.Lock()
@@ -41,23 +41,38 @@ func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		close(msgChan)
 	}()
 
-	// 5. 核心循环
-	flusher, _ := w.(http.Flusher)
-
+	// Renew the per-write deadline for this stream only. Heartbeats keep
+	// idle connections live without removing timeouts for slow readers.
+	controller := http.NewResponseController(w)
+	send := func(frame string) bool {
+		if err := controller.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil && err != http.ErrNotSupported {
+			return false
+		}
+		_, err := fmt.Fprint(w, frame)
+		return err == nil && controller.Flush() == nil
+	}
+	if !send(": ready\n\n") {
+		return
+	}
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
 		case msg := <-msgChan:
-			// SSE 格式要求: "data: 你的内容\n\n"
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush() //立即发送
+			if !send("data: " + msg + "\n\n") {
+				return
+			}
+		case <-ticker.C:
+			if !send(": keepalive\n\n") {
+				return
+			}
 		case <-r.Context().Done():
-			// 浏览器断开
 			return
 		}
 	}
 }
 
-//广播
+// 广播
 func (b *SSEBroker) Broadcast(message string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

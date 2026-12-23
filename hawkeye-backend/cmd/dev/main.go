@@ -15,6 +15,7 @@ import (
 	"hawkeye/internal/models"
 	"hawkeye/internal/security"
 	"hawkeye/internal/storage"
+	"hawkeye/internal/stream"
 	"hawkeye/web"
 	"log"
 	"net/http"
@@ -37,6 +38,7 @@ var assets embed.FS
 
 func main() {
 	container := flag.Bool("container", false, "run inside the dedicated development Compose network")
+	simulate := flag.String("simulate", "", "local fixture: success, 401, 403, 429, 503, timeout, invalid, empty")
 	replay := flag.Bool("replay", false, "send the built-in fixture to the local dev server")
 	scenario := flag.String("scenario", "", "replay a local JSON fixture with sibling JPEGs")
 	speed := flag.Float64("speed", 1, "playback multiplier (0 = no delay)")
@@ -45,8 +47,8 @@ func main() {
 	if flag.NArg() != 0 {
 		log.Fatal("unexpected arguments")
 	}
-	if *check || *replay || *scenario != "" {
-		if err := play(*scenario, *speed, *check); err != nil {
+	if *check || *replay || *scenario != "" || *simulate != "" {
+		if err := play(*scenario, *speed, *check, *simulate); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -81,6 +83,12 @@ func serve(container bool) error {
 		return err
 	}
 	defer db.Close()
+	if err = handlers.ConfigureAlerts(true); err != nil {
+		return err
+	}
+	if err = database.EnsureRuleSchema(db); err != nil {
+		return err
+	}
 	database.DB = db
 	// Relative storage paths must never resolve to the checkout's uploads/.
 	dir := ".hawkeye-dev"
@@ -130,6 +138,7 @@ func routes(db *sql.DB) http.Handler {
 	mux.HandleFunc("/login", handlers.LoginHandler)
 	mux.HandleFunc("/logout", handlers.LogoutHandler)
 	mux.HandleFunc("/upload", handlers.DevelopmentUploadHandler)
+	mux.HandleFunc("/api/events/subscribe", handlers.AuthMiddleware(stream.AlertBroker.ServeHTTP))
 	mux.HandleFunc("/api/events", handlers.AuthMiddleware(handlers.EventsAPIHandler))
 	mux.HandleFunc("/api/events/update", handlers.AuthMiddleware(handlers.EventsUpdateHandler))
 	mux.HandleFunc("/api/devices", handlers.AuthMiddleware(handlers.DevicesAPIHandler))

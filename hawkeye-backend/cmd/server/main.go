@@ -15,11 +15,17 @@ import (
 
 func main() {
 	// 1. 初始化
+	if err := handlers.ConfigureAlerts(false); err != nil {
+		log.Fatal(err)
+	}
 	config.InitConfig()
 	if err := storage.EnsureUploadDirs(); err != nil {
 		log.Fatal(err)
 	}
 	database.InitDB()
+	if err := database.EnsureRuleSchema(database.DB); err != nil {
+		log.Fatal(err)
+	}
 
 	// 2. 注入模板 (使用 web 包里的 Content)
 	handlers.SetTemplates(web.Content)

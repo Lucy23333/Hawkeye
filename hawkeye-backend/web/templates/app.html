@@ -320,10 +320,10 @@
             <div class="win-body">
                 <form onsubmit="event.preventDefault(); saveConfig()">
                     <label>AI_ENDPOINT</label><input id="s-ep" value="{{.AIEndpoint}}">
-                    <label>ACCESS_TOKEN</label><input id="s-key" type="password" value="{{.AIKey}}">
+                    <label>ACCESS_TOKEN</label><input id="s-key" type="password" placeholder="留空保持原密钥">
                     <label>MODEL_VERSION</label><input id="s-model" value="{{.AIModel}}">
                     <label>DEVICE_KEY</label><input id="s-device-key" value="{{.DeviceKey}}">
-                    <label>ALERT_KEYWORDS</label><input id="s-keywords" value="{{.AlertKeywords}}">
+                    <label>关键词（仅供参考，不触发通知）</label><input id="s-keywords" value="{{.AlertKeywords}}">
                     <label>UPLOAD_RETENTION_DAYS</label><input id="s-retention" type="number" min="1" value="{{.UploadRetentionDays}}">
                     <button class="primary">COMMIT CHANGES</button>
                 </form>
@@ -562,10 +562,10 @@
                         <a href="/uploads/${encodeURIComponent(e.Filename || '')}" target="_blank"><img src="/uploads/${encodeURIComponent(e.Filename || '')}" class="event-img"></a>
                         <div class="event-content">
                             <div style="color:var(--accent);font-weight:bold;font-size:12px;font-family:'JetBrains Mono'">⚠ ${escapeHTML(e.DeviceID || '')}</div>
-                            <div style="font-size:11px;color:#ccc;margin:2px 0">${escapeHTML(e.AIAnalysis || 'PROCESSING...')}</div>
+                            <div style="font-size:11px;color:#ccc;margin:2px 0">${escapeHTML((e.Rule?.reason || '历史记录') + ' · ' + (e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中')))}</div>
                             <div style="font-size:10px;color:#888;font-family:'JetBrains Mono'">STATUS: ${escapeHTML(e.Status || 'open')} • AI: ${escapeHTML(e.AnalysisStatus || 'pending')} ${e.AnalysisError ? '• ERR: ' + escapeHTML(e.AnalysisError) : ''} ${e.Tags ? '• TAGS: ' + escapeHTML(e.Tags) : ''}</div>
                             <div style="font-size:10px;color:#666;font-family:'JetBrains Mono'">${escapeHTML(e.CaptureTime || '')}</div>
-                            ${!e.AIAnalysis ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
+                            ${!e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
                             ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">ACK</button>` : ''}
                         </div>
                         <div class="event-delete" data-filename="${escapeAttr(e.Filename || '')}" style="color:#444;cursor:pointer;padding:5px">✕</div>
@@ -601,7 +601,14 @@
         //功能函数
         function deleteDevice(id) { if(confirm('CONFIRM DELETION?')) authFetch('/delete_device?device_id='+encodeURIComponent(id), {method:'POST'}).then(()=>{showToast('NODE_REMOVED'); fetchDevices();}); }
         function deleteEvent(f) { if(confirm('PURGE RECORD?')) authFetch('/delete?filename='+encodeURIComponent(f), {method:'POST'}).then(()=>{showToast('LOG_PURGED'); fetchEvents();}); }
-        function analyze(f) { showToast('UPLOADING_TO_CORE...'); authFetch('/analyze', {method:'POST', body: JSON.stringify({filename: f})}).then(()=>{showToast('ANALYSIS_COMPLETE'); fetchEvents();}); }
+        async function analyze(f) {
+            try {
+                const r=await authFetch('/analyze',{method:'POST',body:JSON.stringify({filename:f})});
+                const result=await r.json();
+                showToast(r.ok&&!result.error?'已排队，稍后刷新查看':'分析不可用 · '+(result.error||r.status));
+                fetchEvents();
+            } catch {showToast('分析请求失败');}
+        }
         function ackEvent(f) { authFetch('/api/events/update', {method:'POST', body: JSON.stringify({filename: f, status: 'closed'})}).then(()=>{showToast('EVENT_ACKED'); fetchEvents();}); }
         function promptNewDevice() { const id = prompt("INPUT DEVICE ID:", "CAM-UNIT-" + Math.floor(Math.random()*99)); if(id) window.location.href = '/camera?id='+id; }
         
@@ -697,10 +704,10 @@
         overlay.style.pointerEvents = 'none';
         overlay.innerHTML = `
             <div style="background: #000; border: 2px solid #ff0000; padding: 20px; color: #ff0000; text-align: center; box-shadow: 0 0 50px #ff0000;">
-                <h1 style="font-size: 3em; margin: 0;">⚠️ INTRUSION DETECTED ⚠️</h1>
-                <h3 style="color: #fff;">${data.device_id} | ${data.time}</h3>
-                <p style="color: #ccc; font-size: 1.2em;">${data.content}</p>
-                <img src="${data.image}" style="max-height: 300px; border: 1px solid #ff0000; margin-top: 10px;">
+                <h1 style="font-size: 3em; margin: 0;">人员预警 · 请复核</h1>
+                <h3 style="color: #fff;">${escapeHTML(data.device_id)} | ${escapeHTML(data.time)}</h3>
+                <p style="color: #ccc; font-size: 1.2em;">${escapeHTML(data.content)}</p>
+                <img src="${escapeAttr(data.image)}" style="max-height: 300px; border: 1px solid #ff0000; margin-top: 10px;">
             </div>
         `;
         

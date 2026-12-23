@@ -228,15 +228,18 @@ public partial class MainWindow : System.Windows.Window
                 StoreLatestFrame(frame);
                 var personCount = 0;
                 var snapshotTaken = false;
+                var freshDetection = false;
 
                 if (frameCount % settings.DetectionFrameInterval == 0 && _detector?.IsReady == true)
                 {
                     try
                     {
                         lastResults = _detector.Detect(frame, settings.Confidence);
+                        freshDetection = true;
                     }
                     catch (Exception ex)
                     {
+                        lastResults.Clear();
                         await Dispatcher.InvokeAsync(() => TxtDetectionStatus.Text = $"检测：失败 - {ex.Message}");
                     }
                 }
@@ -252,7 +255,7 @@ public partial class MainWindow : System.Windows.Window
                     Cv2.Rectangle(frame, item.BoundingBox, Scalar.Red, 2);
                 }
 
-                if (personCount > 0 && DateTime.Now - _lastCaptureTime > TimeSpan.FromSeconds(settings.CaptureIntervalSeconds))
+                if (freshDetection && personCount > 0 && DateTime.Now - _lastCaptureTime > TimeSpan.FromSeconds(settings.CaptureIntervalSeconds))
                 {
                     var fileName = $"Evidence_{DateTime.Now:yyyyMMdd_HHmmss_fff}.jpg";
                     var fullPath = Path.Combine(snapshotFolder, fileName);
@@ -263,7 +266,7 @@ public partial class MainWindow : System.Windows.Window
                     snapshotTaken = true;
 
                     var uploadToken = _uploadCts?.Token ?? CancellationToken.None;
-                    _ = UploadSnapshotAsync(fullPath, settings, uploadToken);
+                    _ = UploadSnapshotAsync(fullPath, settings, uploadToken, personCount);
                 }
 
                 DrawOverlay(frame, personCount, snapshotTaken);
@@ -296,11 +299,11 @@ public partial class MainWindow : System.Windows.Window
         }
     }
 
-    private async Task UploadSnapshotAsync(string filePath, ClientSettings settings, CancellationToken token)
+    private async Task UploadSnapshotAsync(string filePath, ClientSettings settings, CancellationToken token, int? personCount = null)
     {
         await Dispatcher.InvokeAsync(() => TxtUploadStatus.Text = $"上传：{Path.GetFileName(filePath)}");
 
-        var result = await _uploadService.UploadAsync(filePath, settings, token);
+        var result = await _uploadService.UploadAsync(filePath, settings, token, personCount);
         if (result.Success)
         {
             _uploadSuccessCount++;

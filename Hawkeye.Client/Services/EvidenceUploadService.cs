@@ -8,7 +8,7 @@ public sealed class EvidenceUploadService
 {
     private static readonly HttpClient Client = new();
 
-    public async Task<UploadResult> UploadAsync(string filePath, ClientSettings settings, CancellationToken cancellationToken)
+    public async Task<UploadResult> UploadAsync(string filePath, ClientSettings settings, CancellationToken cancellationToken, int? personCount = null)
     {
         settings.Normalize();
         if (string.IsNullOrWhiteSpace(settings.ServerUrl))
@@ -31,6 +31,11 @@ public sealed class EvidenceUploadService
             using var fileContent = new StreamContent(stream);
             content.Add(fileContent, "image", Path.GetFileName(filePath));
             content.Add(new StringContent(settings.DeviceId), "device_id");
+            content.Add(new StringContent(personCount.HasValue ? "detector" : "manual"), "capture_source");
+            if (personCount.HasValue)
+            {
+                content.Add(new StringContent(personCount.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)), "person_count");
+            }
 
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.ServerUrl);
             request.Headers.TryAddWithoutValidation("X-Device-Key", settings.DeviceKey);

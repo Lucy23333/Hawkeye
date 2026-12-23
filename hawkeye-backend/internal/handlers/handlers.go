@@ -1,14 +1,13 @@
 package handlers
 
 import (
-	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hawkeye/internal/analysis"
 	"hawkeye/internal/config"
 	"hawkeye/internal/database"
 	"hawkeye/internal/models"
@@ -243,13 +242,30 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		}
 	}
 
+	now := time.Now().In(models.CstZone)
+	decision, err := schedule.Decide(now, r.FormValue("capture_source"), r.FormValue("person_count"), tags)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	var simulated analysis.Result
+	if m := r.FormValue("simulate"); m != "" {
+		var ok bool
+		if development {
+			simulated, ok = analysis.Simulate(m)
+		}
+		if !ok {
+			http.Error(w, "Invalid simulation", 400)
+			return
+		}
+		decision.Simulation = m
+	}
 	var enabled int
 	if err := database.DB.QueryRow("SELECT enabled FROM devices WHERE id=?", deviceID).Scan(&enabled); err == nil && enabled == 0 {
 		http.Error(w, "Device disabled", 403)
 		return
 	}
 
-	now := time.Now().In(models.CstZone)
 	if _, err := database.DB.Exec("INSERT INTO devices (id, last_seen, enabled) VALUES (?,?,1) ON DUPLICATE KEY UPDATE last_seen=VALUES(last_seen)", deviceID, now); err != nil {
 		http.Error(w, "Device update failed", 500)
 		log.Println("device upsert failed:", err)
@@ -271,11 +287,23 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		log.Println("image write failed:", err)
 		return
 	}
-	state := "queued"
+	state, reason, answer := "skipped", "", ""
 	if development {
-		state = "skipped"
+		if decision.Simulation != "" {
+			answer, reason = simulated.Text, simulated.Failure
+			state = "done"
+			if reason != "" {
+				state = "failed"
+			}
+		}
+	} else {
+		_, reason = currentProvider()
+		if reason == "" {
+			state = "queued"
+		}
 	}
-	result, err := database.DB.Exec("INSERT INTO events (filename, capture_time, device_id, analysis_status, tags) VALUES (?,?,?,?,?)", n, now, deviceID, state, tags)
+	detail, _ := json.Marshal(decision)
+	result, err := database.DB.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
 	if err != nil {
 		http.Error(w, "Event insert failed", 500)
 		log.Println("event insert failed:", err)
@@ -283,16 +311,14 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 		return
 	}
 
+	id, _ := result.LastInsertId()
+	publishAlert(id, deviceID, n, now, decision, development)
 	if development {
-		id, _ := result.LastInsertId()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "filename": n})
+		json.NewEncoder(w).Encode(map[string]any{"id": id, "filename": n, "rule": decision})
 		return
 	}
-
-	// 🔥 新增：自动触发 AI 分析
-	// 只有非流模式(stream)才分析，避免浪费 Token
-	if mode != "stream" {
+	if state == "queued" {
 		select {
 		case JobQueue <- AnalysisJob{Filename: n, DeviceID: deviceID}:
 			log.Println("analysis queued:", n)
@@ -306,7 +332,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool) {
 }
 
 func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
-	query := "SELECT id, filename, capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0) FROM events WHERE 1=1"
+	query := "SELECT id, filename, capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
 	args := []interface{}{}
 	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
 		query += " AND status=?"
@@ -333,9 +359,18 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var e models.Event
 		var t time.Time
-		rows.Scan(&e.ID, &e.Filename, &t, &e.AIAnalysis, &e.DeviceID, &e.Status, &e.Tags, &e.AnalysisStatus, &e.AnalysisError, &e.AnalysisAttempts)
+		var rule []byte
+		if err := rows.Scan(&e.ID, &e.Filename, &t, &e.AIAnalysis, &e.DeviceID, &e.Status, &e.Tags, &e.AnalysisStatus, &e.AnalysisError, &e.AnalysisAttempts, &rule); err != nil {
+			http.Error(w, "Event decode failed", 500)
+			return
+		}
+		e.Rule = rule
 		e.CaptureTime = t.In(models.CstZone).Format("15:04:05")
 		events = append(events, e)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Event read failed", 500)
+		return
 	}
 	if events == nil {
 		events = []models.Event{}
@@ -519,21 +554,24 @@ func AnalyzeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 查一下这个文件属于哪个设备
-	var deviceID string
-	err := database.DB.QueryRow("SELECT device_id FROM events WHERE filename = ?", fname).Scan(&deviceID)
-	if err != nil {
-		deviceID = "UNKNOWN"
+	if _, why := currentProvider(); why != "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(models.AnalysisResponse{Error: why})
+		return
 	}
-
-	// 🔥 核心修改：把任务扔进队列，而不是自己跑
+	var deviceID string
+	if err := database.DB.QueryRow("SELECT device_id FROM events WHERE filename=?", fname).Scan(&deviceID); err != nil {
+		http.Error(w, "Event unavailable", 404)
+		return
+	}
+	recordAnalysisQueued(fname)
 	select {
 	case JobQueue <- AnalysisJob{Filename: fname, DeviceID: deviceID}:
-		recordAnalysisQueued(fname)
 		// 成功入队
 		json.NewEncoder(w).Encode(models.AnalysisResponse{Response: "⏳ 已加入分析队列 (Queued)"})
 	default:
 		recordAnalysisFailure(fname, "queue full")
+		w.WriteHeader(http.StatusServiceUnavailable)
 		// 队列满了 (比如积压了100个)
 		json.NewEncoder(w).Encode(models.AnalysisResponse{Error: "🔥 系统繁忙，队列已满"})
 	}
@@ -560,12 +598,15 @@ func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid filename", 400)
 		return
 	}
-	_, _ = database.DB.Exec(
+	if _, err := database.DB.Exec(
 		"UPDATE events SET status=COALESCE(NULLIF(?, ''), status), tags=COALESCE(NULLIF(?, ''), tags) WHERE filename=?",
 		payload.Status,
 		payload.Tags,
 		payload.Filename,
-	)
+	); err != nil {
+		http.Error(w, "Event update failed", http.StatusInternalServerError)
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
@@ -583,6 +624,10 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {
+	_, ai := currentProvider()
+	if ai == "" {
+		ai = "cloud"
+	}
 	status := "ok"
 	if database.DB == nil {
 		status = "db_error"
@@ -593,73 +638,8 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 		"status":  status,
 		"uptime":  int(time.Since(serverStart).Seconds()),
 		"queue":   len(JobQueue),
-		"version": "v11.4",
+		"version": "v11.4", "ai": ai,
 	})
-}
-
-func checkAndAlert(analysis string, filename string, deviceID string) {
-	fmt.Printf("🧐 AI分析结果: %s\n", analysis)
-
-	config.ConfigMu.RLock()
-	keywordStr := config.AppConfig.AlertKeywords
-	config.ConfigMu.RUnlock()
-	var dangerKeywords []string
-	if keywordStr != "" {
-		for _, kw := range strings.Split(keywordStr, ",") {
-			trimmed := strings.TrimSpace(kw)
-			if trimmed != "" {
-				dangerKeywords = append(dangerKeywords, trimmed)
-			}
-		}
-	}
-	if len(dangerKeywords) == 0 {
-		dangerKeywords = []string{"火", "烟", "倒", "血", "刀", "棍", "入侵", "陌生人", "打架", "攀爬", "求救", "Fire", "Smoke", "Knife", "Blood"}
-	}
-
-	triggered := false
-	for _, kw := range dangerKeywords {
-		if strings.Contains(analysis, kw) {
-			fmt.Printf("🚨 触发告警! 关键词: %s\n", kw) //打印触发信息
-			go sendDingTalk(analysis, filename, deviceID)
-			// --- 🔥 新增：向网页端广播 JSON 警报 ---
-			// 构造一个 JSON 数据，让前端好解析
-			alertData := map[string]string{
-				"type":      "ALERT",
-				"device_id": deviceID,
-				"time":      time.Now().Format("15:04:05"),
-				"content":   analysis,
-				"image":     "/uploads/" + filename,
-				"keyword":   kw,
-			}
-			jsonBytes, _ := json.Marshal(alertData)
-
-			// 📣 全员广播！
-			stream.AlertBroker.Broadcast(string(jsonBytes))
-			// ----------------------------------------
-
-			triggered = true
-			break
-
-		}
-	}
-
-	if !triggered {
-		fmt.Println("✅ 画面安全，未触发推送") //打印未触发信息
-	}
-}
-
-func sendDingTalk(content string, filename string, deviceID string) {
-	config.ConfigMu.RLock()
-	webhook := config.AppConfig.DingWebhook
-	config.ConfigMu.RUnlock()
-	if webhook == "" {
-		return
-	}
-	msg := models.DingMsg{MsgType: "markdown"}
-	msg.Markdown.Title = "鹰眼安全警报"
-	msg.Markdown.Text = fmt.Sprintf("###鹰眼系统安全预警\n\n**📷 设备**: %s\n\n**时间**: %s\n\n**AI 分析**: <font color=#FF0000>%s</font>\n\n**📸 证据文件**: %s", deviceID, time.Now().In(models.CstZone).Format("15:04:05"), content, filename)
-	payload, _ := json.Marshal(msg)
-	http.Post(webhook, "application/json", bytes.NewBuffer(payload))
 }
 
 func requireDeviceKey(w http.ResponseWriter, r *http.Request) bool {
@@ -826,12 +806,15 @@ func StartWorker() {
 	fmt.Println("AI 分析启动 (Worker Started)")
 	for job := range JobQueue {
 		fmt.Printf("正在处理任务: %s (设备: %s)\n", job.Filename, job.DeviceID)
-		performAnalysis(job.Filename, job.DeviceID)
+		performAnalysis(job.Filename)
 	}
 }
 
 func RequeuePendingAnalyses() {
-	rows, err := database.DB.Query("SELECT filename, IFNULL(device_id, 'CAM-01') FROM events WHERE IFNULL(analysis_status, 'pending') IN ('queued','processing','failed') AND IFNULL(analysis_attempts, 0) < 3 ORDER BY id ASC LIMIT 50")
+	if _, why := currentProvider(); why != "" {
+		return
+	}
+	rows, err := database.DB.Query("SELECT filename, IFNULL(device_id, 'CAM-01') FROM events WHERE IFNULL(analysis_status, 'pending') IN ('queued','processing','failed') AND (rule_detail IS NULL OR JSON_EXTRACT(rule_detail,'$.simulation') IS NULL) AND IFNULL(analysis_attempts, 0) < 3 ORDER BY id ASC LIMIT 50")
 	if err != nil {
 		log.Println("requeue query failed:", err)
 		return
@@ -844,7 +827,6 @@ func RequeuePendingAnalyses() {
 		}
 		select {
 		case JobQueue <- job:
-			recordAnalysisQueued(job.Filename)
 		default:
 			return
 		}
@@ -858,93 +840,6 @@ func StartRetentionWorker() {
 	for range ticker.C {
 		cleanupOldUploads()
 	}
-}
-
-//核心 AI 逻辑
-func performAnalysis(filename string, deviceID string) {
-	recordAnalysisProcessing(filename)
-	//读取文件
-	imgBytes, err := storage.ReadImage(filename)
-	if err != nil {
-		fmt.Println("文件读取失败:", err)
-		recordAnalysisFailure(filename, err.Error())
-		return
-	}
-	b64 := base64.StdEncoding.EncodeToString(imgBytes)
-
-	//准备配置
-	config.ConfigMu.RLock()
-	ep := config.AppConfig.AIEndpoint
-	key := config.AppConfig.AIKey
-	model := config.AppConfig.AIModel
-	config.ConfigMu.RUnlock()
-
-	//构造请求
-	type Msg struct {
-		Role    string        `json:"role"`
-		Content []interface{} `json:"content"`
-	}
-	type ImgURL struct {
-		URL string `json:"url"`
-	}
-	reqBody := map[string]interface{}{
-		"model":      model,
-		"max_tokens": 300,
-		"stream":     false,
-		"messages": []Msg{
-			{
-				Role: "user",
-				Content: []interface{}{
-					map[string]string{"type": "text", "text": "Describe the danger level and details in this image."},
-					map[string]interface{}{"type": "image_url", "image_url": ImgURL{URL: "data:image/jpeg;base64," + b64}},
-				},
-			},
-		},
-	}
-
-	p, _ := json.Marshal(reqBody)
-	req, _ := http.NewRequest("POST", ep, bytes.NewBuffer(p))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+key)
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		fmt.Println("AI 请求失败:", err)
-		recordAnalysisFailure(filename, err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		recordAnalysisFailure(filename, fmt.Sprintf("AI status %d", resp.StatusCode))
-		return
-	}
-
-	//解析结果
-	body, _ := ioutil.ReadAll(resp.Body)
-	var apiResp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(body, &apiResp); err != nil || len(apiResp.Choices) == 0 {
-		fmt.Println("AI 无响应或解析失败")
-		recordAnalysisFailure(filename, "AI parse failed")
-		return
-	}
-	ans := apiResp.Choices[0].Message.Content
-
-	// 后续处理
-	fmt.Printf(" AI 分析完成: %s\n", ans)
-	if _, err := database.DB.Exec("UPDATE events SET ai_analysis = ?, analysis_status='done', analysis_error='' WHERE filename = ?", ans, filename); err != nil {
-		log.Println("analysis update failed:", err)
-	}
-	jobStats.Lock()
-	jobStats.Processed++
-	jobStats.Unlock()
-	checkAndAlert(ans, filename, deviceID)
 }
 
 func recordAnalysisQueued(filename string) {

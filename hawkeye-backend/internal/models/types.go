@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // 全局时区设置
 var CstZone = time.FixedZone("CST", 8*3600)
@@ -21,16 +24,17 @@ type Config struct {
 
 // Event 数据库事件模型
 type Event struct {
-	ID               int    `json:"ID"`
-	Filename         string `json:"Filename"`
-	CaptureTime      string `json:"CaptureTime"`
-	AIAnalysis       string `json:"AIAnalysis"`
-	DeviceID         string `json:"DeviceID"`
-	Status           string `json:"Status"`
-	Tags             string `json:"Tags"`
-	AnalysisStatus   string `json:"AnalysisStatus"`
-	AnalysisError    string `json:"AnalysisError"`
-	AnalysisAttempts int    `json:"AnalysisAttempts"`
+	Rule             json.RawMessage `json:"Rule"`
+	ID               int             `json:"ID"`
+	Filename         string          `json:"Filename"`
+	CaptureTime      string          `json:"CaptureTime"`
+	AIAnalysis       string          `json:"AIAnalysis"`
+	DeviceID         string          `json:"DeviceID"`
+	Status           string          `json:"Status"`
+	Tags             string          `json:"Tags"`
+	AnalysisStatus   string          `json:"AnalysisStatus"`
+	AnalysisError    string          `json:"AnalysisError"`
+	AnalysisAttempts int             `json:"AnalysisAttempts"`
 }
 
 // APIResponse 通用列表响应
