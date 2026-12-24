@@ -235,6 +235,7 @@
                 {{if .Mobile}}<a href="/pairing" style="color:var(--accent)">手机配对</a>{{end}}
             </div>
             
+            <div id="preview-summary" role="status" style="font-size:12px;margin:0 5px 14px;line-height:1.6">正在核对预览状态…</div>
             <div id="device-container">
                 <div style="text-align:center;padding:50px;color:#444;font-family:'JetBrains Mono'">INITIALIZING SCAN...</div>
             </div>
@@ -455,7 +456,6 @@
             localStorage.removeItem('deviceKey');
             if (window.THREE) { try { init3D(); } catch { console.warn('3D background unavailable'); } }
             switchTab(localStorage.getItem('lastTab') || 'home', false);
-            fetchDevices();
         };
 
         function playAudio(type) {
@@ -476,7 +476,8 @@
             document.getElementById('nav-'+tab).classList.add('active');
             localStorage.setItem('lastTab', tab);
             
-            if(tab === 'home') fetchDevices();
+            suspendPreviews()
+            if(tab !== 'me') fetchDevices();
             if(tab === 'dash') {
                 fetchEvents();
                 document.dispatchEvent(new Event('hawkeye:refresh'));
@@ -493,47 +494,100 @@
         function closeHUD() { document.getElementById('hud-overlay').style.display = 'none'; document.getElementById('hud-frame').src = 'about:blank'; }
 
         //数据获取与渲染
-        function fetchDevices() {
-            authFetch('/api/devices').then(r=>r.json()).then(d => {
-                const c = document.getElementById('device-container');
-                document.getElementById('device-count').innerText = d.length;
-                if(!d.length) { c.innerHTML = '<div style="padding:40px;text-align:center;color:#666;font-family:\'JetBrains Mono\'">NO_SIGNAL_DETECTED</div>'; return; }
-                c.innerHTML = d.map(dev => {
-                    const safeId = escapeAttr(dev.id || '');
-                    const idFragment = (dev.id || '').split('-')[1] || '00';
-                    return `
-                    <div class="holo-card device-card" data-device-id="${safeId}">
-                        <div class="corner-tl"></div><div class="corner-br"></div>
-                        <div class="device-preview">
-                            <div class="live-tag">LIVE FEED</div>
-                            <img src="/api/stream?device_id=${encodeURIComponent(dev.id || '')}" onerror="this.style.opacity=0">
-                            <div class="device-id-overlay">${escapeHTML(idFragment)}</div>
-                        </div>
-                        <div class="device-info">
-                            <div>
-                                <div class="device-name">${escapeHTML(dev.id || '')}</div>
-                                <div class="device-meta">最近联系 ${escapeHTML(dev.last_active || "未知")}</div>
-                            </div>
-                            <div style="color:var(--accent);font-size:12px">设备详情</div>
-                        </div>
-                        <div class="del-btn" style="position:absolute;bottom:15px;right:60px;z-index:10;color:#444" data-device-id="${safeId}">✕</div>
-                    </div>`;
-                }).join('');
+        let deviceRequest, deviceTimer
+        const homeVisible = () => !document.hidden && document.getElementById('view-home').classList.contains('active')
+        const summary = document.getElementById('preview-summary')
+        const cards = document.getElementById('device-container')
 
-                document.querySelectorAll('.device-card').forEach(card => {
-                    card.addEventListener('click', () => {
-                        if (card.dataset.deviceId.startsWith('MOB-')) location.href='/pairing'; else openHUD(card.dataset.deviceId || '');
-                    });
-                });
-
-                document.querySelectorAll('.del-btn').forEach(btn => {
-                    btn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        deleteDevice(btn.dataset.deviceId || '');
-                    });
-                });
-            });
+        function suspendPreviews() {
+            clearTimeout(deviceTimer)
+            deviceRequest?.abort()
+            deviceRequest = null
+            cards.replaceChildren()
+            summary.textContent = '正在核对预览状态…'
         }
+
+        function createDeviceCard(id) {
+            const card = document.createElement('div')
+            card.className = 'holo-card device-card'
+            card.dataset.deviceId = id
+            card.innerHTML = '<div class="corner-tl"></div><div class="corner-br"></div>' +
+                '<div class="device-preview"><div class="live-tag"></div><img hidden alt="预览画面"></div>' +
+                '<div class="device-info"><div><div class="device-name"></div><div class="device-meta"></div></div>' +
+                '<div class="device-action" style="color:var(--accent);font-size:12px"></div></div>' +
+                '<button type="button" class="del-btn" style="position:absolute;bottom:12px;right:72px;z-index:10;color:#bbb;background:none;border:none;cursor:pointer;width:auto;padding:4px">✕</button>'
+            card.querySelector('.device-name').textContent = id
+            const relay = id.startsWith('FEED-')
+            card.querySelector('.device-action').textContent = relay ? '仅预览' : '设备详情'
+            if (relay) card.style.cursor = 'default'
+            else card.onclick = () => {
+                if (id.startsWith('MOB-')) location.href = '/pairing'
+                else openHUD(id)
+            }
+            const remove = card.querySelector('.del-btn')
+            remove.setAttribute('aria-label','删除设备 '+id)
+            remove.onclick = e => { e.stopPropagation(); deleteDevice(id) }
+            cards.append(card)
+            return card
+        }
+
+        function refreshCard(card,dev) {
+            const tag = card.querySelector('.live-tag')
+            const img = card.querySelector('img')
+            const relay = dev.id.startsWith('FEED-')
+            tag.textContent = !dev.enabled ? '已停用' : dev.preview_live ? '预览在线' : relay ? '视频源离线' : '暂无共享画面'
+            tag.style.background = !dev.enabled ? '#475569' : dev.preview_live ? '#047857' : relay ? '#b42332' : '#475569'
+            tag.style.boxShadow = 'none'
+            card.querySelector('.device-meta').textContent = '最近联系 ' + (dev.last_active || '未知')
+            if (!dev.preview_live) {
+                img.hidden = true
+                img.removeAttribute('src')
+                return
+            }
+            img.onerror = () => { img.hidden = true }
+            img.onload = () => { img.hidden = false }
+            img.src = '/api/stream?once=1&device_id='+encodeURIComponent(dev.id)+'&t='+Date.now()
+        }
+
+        async function fetchDevices() {
+            clearTimeout(deviceTimer)
+            deviceRequest?.abort()
+            const request = new AbortController()
+            deviceRequest = request
+            const timeout = setTimeout(()=>request.abort(),4000)
+            try {
+                const res = await authFetch('/api/devices',{signal:request.signal,cache:'no-store'})
+                if (!res.ok || res.redirected) throw Error()
+                const devices = await res.json()
+                if (request !== deviceRequest) return
+                document.getElementById('device-count').textContent = devices.length
+                if (!homeVisible()) return
+                const live = devices.filter(d=>d.preview_live).length
+                const lost = devices.filter(d=>d.enabled && d.id.startsWith('FEED-') && !d.preview_live).length
+                summary.textContent = '预览在线 '+live+' / '+devices.length+' · 视频源离线 '+lost+' · 近 10 秒收到预览帧'
+                summary.style.color = lost ? 'var(--danger)' : 'var(--text-sub)'
+                const old = new Map([...cards.querySelectorAll('.device-card')].map(c=>[c.dataset.deviceId,c]))
+                if (!old.size) cards.textContent = ''
+                for (const dev of devices) {
+                    const card = old.get(dev.id) || createDeviceCard(dev.id)
+                    old.delete(dev.id)
+                    refreshCard(card,dev)
+                }
+                old.forEach(card=>card.remove())
+                if (!devices.length) cards.textContent = '暂无设备'
+            } catch {
+                if (request !== deviceRequest) return
+                cards.replaceChildren()
+                summary.style.color = 'var(--danger)'
+                summary.textContent = '无法获取预览状态 · 请检查网络或重新登录'
+                document.getElementById('device-count').textContent = '—'
+            } finally {
+                clearTimeout(timeout)
+                if (request === deviceRequest && homeVisible()) deviceTimer = setTimeout(fetchDevices,3000)
+            }
+        }
+        document.addEventListener('visibilitychange',()=>document.hidden ? suspendPreviews() : fetchDevices())
+
 
         function fetchEvents() {
             const q = document.getElementById('event-search') ? document.getElementById('event-search').value : '';

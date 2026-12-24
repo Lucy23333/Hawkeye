@@ -12,6 +12,7 @@ cleanup() {
 }
 trap cleanup EXIT
 go build -mod=vendor -o "$work/hawkeye" ./cmd/server
+go build -mod=vendor -o "$work/relay" ./cmd/relay
 cd "$work"
 export ADMIN_USER=testadmin
 ADMIN_PASS=$(openssl rand -hex 24)
@@ -47,6 +48,10 @@ test "$(query 'SELECT COUNT(DISTINCT event_id) FROM mobile_receipts')" = 22
 test "$(find uploads -type f -name '*.jpg' | wc -l)" = 22
 echo "22 distinct events and 22 evidence files verified"
 node "$src/tests/dashboard.cjs"
+node "$src/tests/relay.cjs"
+test "$(query 'SELECT COUNT(*) FROM events')" = 22
+test "$(find uploads -type f -name '*.jpg' | wc -l)" = 22
+echo "Preview-only relay left evidence and event counts unchanged"
 kill "$server"
 wait "$server" || true
 server=""

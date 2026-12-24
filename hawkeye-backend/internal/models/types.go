@@ -48,10 +48,11 @@ type APIResponse struct {
 
 // DeviceInfo 设备信息
 type DeviceInfo struct {
-	ID         string `json:"id"`
-	LastImage  string `json:"last_image"`
-	LastActive string `json:"last_active"`
-	Enabled    bool   `json:"enabled"`
+	PreviewLive bool   `json:"preview_live"`
+	ID          string `json:"id"`
+	LastImage   string `json:"last_image"`
+	LastActive  string `json:"last_active"`
+	Enabled     bool   `json:"enabled"`
 }
 
 // AnalysisResponse AI分析响应

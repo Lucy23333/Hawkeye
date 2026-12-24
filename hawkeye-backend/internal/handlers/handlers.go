@@ -162,6 +162,26 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	if devID == "" {
 		devID = "CAM-01"
 	}
+	// A dashboard thumbnail waits only for a new preview, never for evidence.
+	// Release the browser connection even when the source disappears.
+	if r.URL.Query().Get("once") == "1" {
+		w.Header().Set("Cache-Control", "no-store")
+		key := "/preview/" + devID
+		ch := stream.AddViewer(key)
+		defer stream.RemoveViewer(key, ch)
+		timer := time.NewTimer(2500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+			w.WriteHeader(http.StatusNoContent)
+		case data := <-ch:
+			w.Header().Set("Content-Type", http.DetectContentType(data))
+			w.Write(data)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
 	ch := stream.AddViewer(devID)
 	defer stream.RemoveViewer(devID, ch)
@@ -344,6 +364,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 
 	// 2. 纯流模式，不保存
 	if preview || mode == "stream" {
+		stream.BroadcastPreview(deviceID, imgData)
 		return
 	}
 
@@ -476,7 +497,13 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
-	rows, _ := database.DB.Query("SELECT d.id, d.last_seen, d.enabled, (SELECT filename FROM events e2 WHERE e2.device_id = d.id ORDER BY capture_time DESC LIMIT 1) as last_image FROM devices d ORDER BY d.last_seen DESC")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	rows, err := database.DB.QueryContext(r.Context(), "SELECT d.id, d.last_seen, d.enabled, (SELECT filename FROM events e2 WHERE e2.device_id = d.id ORDER BY capture_time DESC LIMIT 1) as last_image FROM devices d ORDER BY d.last_seen DESC")
+	if err != nil {
+		http.Error(w, "Device status unavailable", 503)
+		return
+	}
 	defer rows.Close()
 	var devices []models.DeviceInfo
 	for rows.Next() {
@@ -484,7 +511,10 @@ func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
 		var t sql.NullTime
 		var lastImage sql.NullString
 		var enabled int
-		rows.Scan(&d.ID, &t, &enabled, &lastImage)
+		if rows.Scan(&d.ID, &t, &enabled, &lastImage) != nil {
+			http.Error(w, "Device status unavailable", 503)
+			return
+		}
 		if t.Valid {
 			d.LastActive = t.Time.In(models.CstZone).Format("15:04:05")
 		}
@@ -492,7 +522,12 @@ func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
 			d.LastImage = lastImage.String
 		}
 		d.Enabled = enabled == 1
+		d.PreviewLive = d.Enabled && stream.PreviewLive(d.ID)
 		devices = append(devices, d)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Device status unavailable", 503)
+		return
 	}
 	if devices == nil {
 		devices = []models.DeviceInfo{}
