@@ -1,0 +1,45 @@
+# Hawkeye 后端与 Web 界面
+
+Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处理后台任务。MySQL 保存业务记录，图片单独存储。浏览器端在采集设备上运行人员检测。
+
+[使用指南](../docs/operations.md) · [Linux 部署](../docs/linux-deployment.md) · [客户端接入](../Hawkeye.Client/README.md)
+
+## 开发与测试
+
+以下命令从本目录执行。使用支持 `--wait` 的 Docker Compose，确保开发 Web 和数据库的回环端口可用。
+
+```sh
+sh dev.sh demo
+sh dev.sh status
+curl -fsS http://127.0.0.1:18080/health
+```
+
+进入[开发环境](http://127.0.0.1:18080/)查看合成记录。开发服务禁用外发分析、通知和自动清理。测试结束后运行 `sh dev.sh stop`。避免将开发服务暴露到共享网络。
+
+如需直接调试 Go 代码，安装与 `go.mod` 兼容的 Go 工具链，运行 `sh dev.sh db` 启动开发数据库，再执行 `go run -mod=vendor ./cmd/dev`。退出调试进程后再恢复 Compose 应用。
+
+```sh
+go test -mod=vendor ./...
+```
+
+## 服务组件
+
+| 目录 | 职责 |
+|---|---|
+| `cmd/dev` | 隔离开发环境、合成数据回放 |
+| `cmd/server` | 运行服务、认证、上传与静态资源 |
+| `cmd/relay` | 实验性单路 MJPEG 预览 |
+| `cmd/gateway` | 可选的浏览器访问网关 |
+| `internal` | 配置、数据库、任务、规则与 HTTP 处理 |
+| `web` | 网页模板、浏览器推理与交互 |
+| `deploy/linux` | 独立实例的部署与恢复工具 |
+
+## 配置边界
+
+独立部署优先使用[部署工具](../docs/linux-deployment.md)初始化新凭据。自行启动服务前需配置数据库连接、受限监听地址、独立管理员密码与设备密钥。切勿把示例值或开发凭据用于真实数据。
+
+- `HAWKEYE_ARMED_HOURS` 控制布防时段，支持 `always`、`off` 和跨午夜时间段。布防按服务端接收时间以 UTC+8 判断。
+- `HAWKEYE_AI_MODE` 控制可选的云分析。启用前核实服务地址、数据授权及访问密钥。基础人员预警可离线运行。
+- `UPLOAD_RETENTION_DAYS` 影响抓拍留存。调整前先核实有效配置并验证备份。
+
+配置、日志、运行数据和图片不应进入源码仓库。数据库和图片需一起备份。发布新版本前先确认迁移兼容性。

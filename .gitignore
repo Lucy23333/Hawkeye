@@ -24,3 +24,38 @@ hawkeye-backend/uploads/
 
 # Machine-only runtime, credentials and private material
 /local/
+
+# Local project notes and operational material
+/AGENTS.md
+/doc/
+/docs/*
+!/docs/operations.md
+!/docs/linux-deployment.md
+/scripts/windows-*
+/scripts/test-windows-*
+/scripts/setup-*.ps1
+/install-*.sh
+**/PublishProfiles/
+**/config.json
+**/uploads/
+*.log
+*.doc
+*.docx
+*.pdf
+*.pptx
+*.xlsx
+*.zip
+*.7z
+*.bak
+*.dump
+*.pem
+*.key
+*.pfx
+*.hkdp
+*.jpg
+*.jpeg
+*.png
+.env
+.env.*
+!.env.example
+__pycache__/
