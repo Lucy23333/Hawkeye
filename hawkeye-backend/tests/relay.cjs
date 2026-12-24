@@ -11,7 +11,7 @@ const selector = '[data-device-id="FEED-LAB"].device-card'
 async function exercise(page) {
   await page.route('**/*', r => r.request().url().startsWith(url+'/') ? r.continue() : r.abort())
   assert.equal((await page.request.post(url+'/login',{data:{username:'testadmin',password:process.env.ADMIN_PASS}})).status(),200)
-  await page.goto(url+'/app')
+  await page.goto(url+'/manage')
   await page.waitForFunction(()=>typeof fetchDevices==='function')
   const frames = (await page.evaluate(()=>[160,224].map(width=>{
     const canvas = document.createElement('canvas')

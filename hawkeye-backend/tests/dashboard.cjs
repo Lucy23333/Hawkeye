@@ -9,7 +9,7 @@ const url='http://127.0.0.1:18081'
   const anon=await page.request.get(url+'/api/events/history?id=1',{maxRedirects:0})
   assert.equal(anon.status(),302)
   assert.equal((await page.request.post(url+'/login',{data:{username:'testadmin',password:process.env.ADMIN_PASS}})).status(),200)
-  await page.goto(url+'/app')
+  await page.goto(url+'/manage')
   await page.evaluate(()=>switchTab('dash',false))
   await page.waitForFunction(()=>document.querySelector('#overview').textContent.includes('全部抓拍 22'))
   assert.equal(await page.locator('.he-week i').count(),7)

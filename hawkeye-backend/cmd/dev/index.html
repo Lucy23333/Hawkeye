@@ -1,102 +1,13 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hawkeye · 回放工作台 V1.0</title>
-<style>
-*{box-sizing:border-box}body{background:#0d1720;color:#ecf2f6;font:15px/1.6 system-ui,sans-serif;margin:0}
-main{max-width:1120px;margin:auto;padding:36px 5vw}header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:14px}header{justify-content:space-between}
-h1{font-size:26px;margin:4px 0}small,output{color:#a0bacb}b{letter-spacing:2px;color:#79e6cc}
-a{color:#85e0d1}button{cursor:pointer;border:1px solid #415563;background:#1a2a37;border-radius:6px;padding:8px 16px;color:inherit;font:inherit}
-button:hover{border-color:#79e6cc}button:disabled{opacity:.5}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:18px;margin-top:22px}
-article{background:#142432;border:1px solid #263e50;border-radius:10px;overflow:hidden;max-width:520px}
-img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#091018;display:block}footer{justify-content:space-between;padding:14px}output{display:block;margin-top:16px}code{overflow-wrap:anywhere}
-#live{display:inline-block;padding:3px 10px;border-radius:5px;background:#1d3442;color:#a0bacb;font-size:13px}
-#live.online{background:#143c38;color:#8fedd3}
-#notice{display:block;margin:14px 0;padding:10px 14px;background:#352c23;color:#ffd79a;border-left:3px solid #ffbe41}
-#notice:empty{display:none}
-.rule{display:flex;justify-content:space-between;padding:10px 14px;gap:8px;align-items:center;color:#c3d5e0}
-.rule.alert{background:#433025;color:#ffc68f}
-.rule.review{background:#253659;color:#c9d9ff}
-.ai{padding:10px 14px 0;color:#a8c1d0;font-size:13px;overflow-wrap:anywhere}
-.ai.failed{color:#f6be9f}#filters{padding:6px 0;gap:10px}#filters button[aria-pressed=true]{background:#17534d;color:#abf5e2;border-color:#488e84}
-</style>
-<main>
-<header><div><b>HAWKEYE V1.0 / LOCAL</b><h1>回放工作台</h1></div>
-<nav><button id="login">进入开发环境</button><button id="refresh">刷新</button><a href="/camera?id=WEB-01" target="_blank" rel="noopener">自动值守</a><a href="/app">管理端</a></nav></header>
-<p>本地测试 · 金色框来自回放样本。云端调用、外发通知与自动清理均已关闭。</p>
-<div id="overview" aria-live="polite">正在加载统计…</div>
-<nav id="filters"><button id="all" aria-pressed="true">全部抓拍</button><button id="alerts" aria-pressed="false">待处理预警</button><span id="live">未连接</span></nav>
-<div id="notice" role="status"></div>
-<output id="status" aria-live="polite"></output><section id="events"></section>
-</main>
-<script>
-const statusEl=document.querySelector('#status'),list=document.querySelector('#events');
-async function api(path,options){
- const r=await fetch(path,options);
- if(r.redirected||!r.ok) throw Error(r.redirected?'请先进入开发环境。':'请求失败 '+r.status);
- return r;
-}
-function run(action){return async()=>{try{await action()}catch(e){statusEl.textContent=e.message}}}
-let stream,onlyAlerts=false,revision=0;
-const live=document.querySelector('#live'),notice=document.querySelector('#notice');
-function listen(){
- if(stream)return;
- stream=new EventSource('/api/events/subscribe');
- stream.onopen=()=>{live.textContent='实时预警已连接';live.className='online';run(refresh)()};
- stream.onerror=()=>{live.textContent='连接中断 · 正在重连';live.className=''};
- stream.onmessage=event=>{
-  const msg=JSON.parse(event.data);
-  if(msg.type!=='ALERT')return;
-  notice.textContent='最新预警  #'+msg.event_id+' · '+msg.device_id+' · '+msg.content+' · '+msg.time;
-  run(refresh)();
- };
-}
-for(const id of ['all','alerts'])document.getElementById(id).onclick=run(async()=>{
- onlyAlerts=id==='alerts';
- document.querySelector('#all').setAttribute('aria-pressed',String(!onlyAlerts));
- document.querySelector('#alerts').setAttribute('aria-pressed',String(onlyAlerts));
- await refresh();
-});
-const errors={auth:'凭证或权限异常',timeout:'分析超时',rate_limit:'请求受限',invalid_response:'响应无效',upstream:'服务异常'};
-async function refresh(){
- const current=++revision;
- const {events}=await (await api(onlyAlerts?'/api/events?alerts=open':'/api/events')).json();
- if(current!==revision)return;
- listen();list.replaceChildren();
- const pending=events.filter(e=>e.Rule?.status==='alert'&&e.Status!=='closed');
- document.dispatchEvent(new Event('hawkeye:refresh'));
- statusEl.textContent=events.length?'最近 '+events.length+(onlyAlerts?' 条待处理预警':' 条抓拍')+'，最多显示 100 条。':'暂无记录。运行回放命令后点击刷新。';
- if(onlyAlerts&&!pending.length)statusEl.textContent='最近记录中暂无待处理预警。';
- for(const e of onlyAlerts?pending:events){
-  const card=document.createElement('article'),img=document.createElement('img'),foot=document.createElement('footer'),info=document.createElement('div'),ack=document.createElement('button');
-  img.src='/uploads/'+encodeURIComponent(e.Filename);img.alt='抓拍 '+e.ID;
-  info.textContent='#'+e.ID+' · '+e.DeviceID;
-  const details=document.createElement('small');details.textContent=e.CaptureTime;
-  if(e.Tags)try{const m=JSON.parse(e.Tags);details.textContent+=' · '+m.ms+' ms · '+(m.boxes||[]).length+' 个框'}catch{}
-  info.append(document.createElement('br'),details);
-  ack.disabled=e.Status==='closed';ack.textContent=ack.disabled?'已关闭':'确认关闭';
-  ack.onclick=run(async()=>{
-   const csrf=document.cookie.split('; ').find(v=>v.startsWith('csrf='))?.slice(5);
-   const r=await api('/api/events/update',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},body:JSON.stringify({filename:e.Filename,status:'closed'})});
-   if((await r.json()).status!=='ok')throw Error('更新失败');
-   await refresh();
-  });
-  const rule=document.createElement('div'),summary=document.createElement('span'),ai=document.createElement('div');
-  const d=e.Rule;
-  rule.className='rule '+(d?.status||'');
-  rule.textContent=d?.reason||'历史抓拍 · 无规则记录';
-  summary.textContent=({replay:'回放',detector:'边缘检测',manual:'手动',legacy:'旧版'})[d?.source]||'';
-  rule.append(summary);
-  ai.className='ai '+e.AnalysisStatus;
-  const prefix=d?.simulation?'模拟 '+d.simulation+' · ':'';
-  ai.textContent=prefix+(e.AnalysisStatus==='failed'?(errors[e.AnalysisError]||'分析不可用')+'，请人工复核':e.AIAnalysis||'未调用云端 AI');
-  const log=document.createElement('button');log.className='he-link';log.textContent='时间线';log.dataset.history=e.ID;
-  foot.append(info,log,ack);card.append(img,rule,ai,foot);list.append(card);
- }
-}
-document.querySelector('#login').onclick=run(async()=>{await api('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'dev',password:'hawkeye-local'})});await refresh()});
-document.querySelector('#refresh').onclick=run(refresh);run(refresh)();
-</script>
-<script type="module" src="/vision/history.mjs"></script>
-</html>
+<title>值守工作台 · Hawkeye V1.0</title>
+<style>body{background:#09141d;color:#edf6f6}</style>
+</head>
+<body data-mode="dev">
+<script>window.localLogin={username:"dev",password:"hawkeye-local"}</script>
+<noscript>请开启 JavaScript 后使用工作台。</noscript>
+<script type="module" src="/vision/desk.mjs"></script>
+</body></html>

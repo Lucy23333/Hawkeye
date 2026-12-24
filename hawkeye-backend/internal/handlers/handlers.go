@@ -120,12 +120,21 @@ func LogoutHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func AppHandler(w http.ResponseWriter, r *http.Request) {
-	config.ConfigMu.RLock()
-	defer config.ConfigMu.RUnlock()
-	renderTemplate(w, "app.html", struct {
-		models.Config
-		Mobile bool
-	}{config.AppConfig, mobileEnabled})
+	w.Header().Set("Cache-Control", "private, no-store")
+	renderTemplate(w, "desk.html", nil)
+}
+
+func ManageHandler(development bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		config.ConfigMu.RLock()
+		defer config.ConfigMu.RUnlock()
+		renderTemplate(w, "app.html", struct {
+			models.Config
+			Mobile      bool
+			Development bool
+		}{config.AppConfig, mobileEnabled, development})
+	}
 }
 
 func CameraHandler(w http.ResponseWriter, r *http.Request) {
@@ -482,7 +491,7 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 		e.Rule = rule
 		e.CaptureTime = "时间不详"
 		if t.Valid && !t.Time.IsZero() {
-			e.CaptureTime = t.Time.In(models.CstZone).Format("15:04:05")
+			e.CaptureTime = t.Time.In(models.CstZone).Format("2006-01-02 15:04:05")
 		}
 		events = append(events, e)
 	}
@@ -516,7 +525,7 @@ func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if t.Valid {
-			d.LastActive = t.Time.In(models.CstZone).Format("15:04:05")
+			d.LastActive = t.Time.In(models.CstZone).Format("2006-01-02 15:04:05")
 		}
 		if lastImage.Valid {
 			d.LastImage = lastImage.String
@@ -587,34 +596,17 @@ func DeleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid device_id", 400)
 		return
 	}
-	rows, _ := database.DB.Query("SELECT filename FROM events WHERE device_id=?", devID)
-	for rows.Next() {
-		var f string
-		rows.Scan(&f)
-		_ = storage.RemoveImage(f)
-	}
-	rows.Close()
-	database.DB.Exec("DELETE FROM events WHERE device_id=?", devID)
-	database.DB.Exec("DELETE FROM devices WHERE id=?", devID)
-	fmt.Fprintf(w, "OK")
-}
-
-func DeleteHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		http.Error(w, "405", 405)
+	// Removing a node must never erase its evidence.
+	res, err := database.DB.Exec("DELETE FROM devices WHERE id=? AND NOT EXISTS (SELECT 1 FROM events WHERE device_id=?)", devID, devID)
+	if err != nil {
+		http.Error(w, "device deletion failed", 500)
 		return
 	}
-	if !requireCSRF(w, r) {
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		http.Error(w, "device missing or still has evidence", 409)
 		return
 	}
-	n := r.URL.Query().Get("filename")
-	if !isSafeFilename(n) {
-		http.Error(w, "Invalid filename", 400)
-		return
-	}
-	_ = storage.RemoveImage(n)
-	database.DB.Exec("DELETE FROM events WHERE filename=?", n)
-	fmt.Fprintf(w, "OK")
+	fmt.Fprint(w, "OK")
 }
 
 func AvatarUploadHandler(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,9 @@ func main() {
 		log.Fatal(err)
 	}
 	database.InitDB()
+	if err := handlers.RecoverDeletes(database.DB); err != nil {
+		log.Fatal(err)
+	}
 	if err := database.EnsureRuleSchema(database.DB); err != nil {
 		log.Fatal(err)
 	}
@@ -46,6 +49,7 @@ func main() {
 
 	// 3. 注册路由
 	http.HandleFunc("/", handlers.SplashHandler)
+	http.HandleFunc("/manage", handlers.AuthMiddleware(handlers.ManageHandler(false)))
 	http.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))
 	http.HandleFunc("/login", handlers.LoginHandler)
 	http.HandleFunc("/logout", handlers.LogoutHandler)

@@ -4,9 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>HAWKEYE | 鹰眼系统 V1.0</title>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
     <style>
         /* --- 核心变量 --- */
         :root { 
@@ -299,13 +297,14 @@
 
     <div class="bottom-nav-container">
         <div class="bottom-nav">
+            <a href="/app" style="color:#7de6c9;text-decoration:none;font-size:13px">工作台</a>
             <div class="nav-item active" id="nav-home" onclick="switchTab('home')">
                 <div class="nav-icon">⚆</div><div class="nav-label">NODES</div>
             </div>
             <div class="nav-item" id="nav-dash" onclick="switchTab('dash')">
                 <div class="nav-icon">⚡</div><div class="nav-label">INTEL</div>
             </div>
-            <div class="nav-item" id="nav-me" onclick="switchTab('me')">
+            <div class="nav-item" id="nav-me" {{if .Development}}style="display:none"{{end}} onclick="switchTab('me')">
                 <div class="nav-icon">⌬</div><div class="nav-label">USER</div>
             </div>
         </div>
@@ -347,6 +346,7 @@
     </div>
 
     <script>
+        const development={{.Development}};
         function getCookie(name) {
             const parts = (`; ${document.cookie}`).split(`; ${name}=`);
             if (parts.length === 2) return parts.pop().split(';').shift();
@@ -372,90 +372,10 @@
         function escapeAttr(value) {
             return escapeHTML(value).replace(/`/g, '&#96;');
         }
-        // --- Three.js 3D 地球背景核心逻辑 ---
-        function init3D() {
-            const container = document.getElementById('webgl-container');
-            const scene = new THREE.Scene();
-            // 雾效增加深邃感
-            scene.fog = new THREE.FogExp2(0x030304, 0.002);
-            
-            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-            const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-            renderer.setSize(window.innerWidth, window.innerHeight);
-            renderer.setPixelRatio(window.devicePixelRatio);
-            container.appendChild(renderer.domElement);
-
-            // 1. 线框地球
-            const geometry = new THREE.IcosahedronGeometry(10, 2);
-            const material = new THREE.MeshBasicMaterial({ 
-                color: 0x222222, 
-                wireframe: true, 
-                transparent: true, 
-                opacity: 0.3 
-            });
-            const globe = new THREE.Mesh(geometry, material);
-            scene.add(globe);
-
-            // 2. 漂浮的监控节点 (卫星)
-            const particlesGeometry = new THREE.BufferGeometry();
-            const particlesCount = 150;
-            const posArray = new Float32Array(particlesCount * 3);
-            
-            for(let i = 0; i < particlesCount * 3; i++) {
-                posArray[i] = (Math.random() - 0.5) * 35; // 分布范围
-            }
-            particlesGeometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
-            const particlesMaterial = new THREE.PointsMaterial({
-                size: 0.08,
-                color: 0x00f3ff,
-                transparent: true,
-                opacity: 0.8,
-            });
-            const particlesMesh = new THREE.Points(particlesGeometry, particlesMaterial);
-            scene.add(particlesMesh);
-
-            camera.position.z = 18;
-
-            // 动画循环
-            let mouseX = 0;
-            let mouseY = 0;
-            
-            // 简单的鼠标视差效果
-            document.addEventListener('mousemove', (e) => {
-                mouseX = (e.clientX - window.innerWidth / 2) * 0.001;
-                mouseY = (e.clientY - window.innerHeight / 2) * 0.001;
-            });
-
-            function animate() {
-                requestAnimationFrame(animate);
-                
-                globe.rotation.y += 0.001; // 地球自转
-                globe.rotation.x += 0.0005;
-
-                particlesMesh.rotation.y += 0.0005; // 粒子层反向微转
-                
-                // 视差跟随
-                camera.position.x += (mouseX * 5 - camera.position.x) * 0.05;
-                camera.position.y += (-mouseY * 5 - camera.position.y) * 0.05;
-                camera.lookAt(scene.position);
-
-                renderer.render(scene, camera);
-            }
-            animate();
-            
-            // 窗口调整
-            window.addEventListener('resize', () => {
-                camera.aspect = window.innerWidth / window.innerHeight;
-                camera.updateProjectionMatrix();
-                renderer.setSize(window.innerWidth, window.innerHeight);
-            });
-        }
-
         // --- 应用逻辑 ---
         window.onload = function() {
             localStorage.removeItem('deviceKey');
-            if (window.THREE) { try { init3D(); } catch { console.warn('3D background unavailable'); } }
-            switchTab(localStorage.getItem('lastTab') || 'home', false);
+            switchTab(new URLSearchParams(location.search).get('tab')==='me'&&!development?'me':'home',false);
         };
 
         function playAudio(type) {
@@ -525,6 +445,7 @@
                 else openHUD(id)
             }
             const remove = card.querySelector('.del-btn')
+            remove.hidden=development||id.startsWith('MOB-')
             remove.setAttribute('aria-label','删除设备 '+id)
             remove.onclick = e => { e.stopPropagation(); deleteDevice(id) }
             cards.append(card)
@@ -607,17 +528,26 @@
                             <div style="font-size:10px;color:#888;font-family:'JetBrains Mono'">STATUS: ${escapeHTML(e.Status || 'open')} • AI: ${escapeHTML(e.AnalysisStatus || 'pending')} ${e.AnalysisError ? '• ERR: ' + escapeHTML(e.AnalysisError) : ''} ${e.Tags ? '• TAGS: ' + escapeHTML(e.Tags) : ''}</div>
                             <div style="font-size:10px;color:#666;font-family:'JetBrains Mono'">${escapeHTML(e.CaptureTime || '')}</div>
                             <button class="he-link" data-history="${Number(e.ID)}">时间线</button>
-                            ${!e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
+                            ${!development && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
                             ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">ACK</button>` : ''}
                         </div>
-                        <div class="event-delete" data-filename="${escapeAttr(e.Filename || '')}" style="color:#444;cursor:pointer;padding:5px">✕</div>
+                        <button class="event-delete" style="color:#ffb2a4;background:none;border:none;cursor:pointer;width:auto;padding:5px">删除抓拍</button>
                     </div>`
                 ).join('');
 
-                document.querySelectorAll('.event-delete').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        deleteEvent(btn.dataset.filename || '');
-                    });
+                document.querySelectorAll('.event-delete').forEach((btn,i) => {
+                    btn.onclick=async()=>{
+                        btn.disabled=true
+                        try{
+                            const {removeCapture}=await import('/vision/remove.mjs')
+                            if(await removeCapture(d.events[i],development?'本机开发':'试运行')){
+                                btn.closest('.event-item').remove()
+                                showToast('抓拍已删除');fetchEvents()
+                                document.dispatchEvent(new Event('hawkeye:refresh'))
+                            }
+                        }catch(e){showToast(e.message||'未确认删除，请刷新核对')}
+                        finally{btn.disabled=false}
+                    }
                 });
 
                 document.querySelectorAll('.btn-analyze').forEach(btn => {
@@ -633,8 +563,14 @@
         }
 
         //功能函数
-        function deleteDevice(id) { if(confirm('CONFIRM DELETION?')) authFetch('/delete_device?device_id='+encodeURIComponent(id), {method:'POST'}).then(()=>{showToast('NODE_REMOVED'); fetchDevices();}); }
-        function deleteEvent(f) { if(confirm('PURGE RECORD?')) authFetch('/delete?filename='+encodeURIComponent(f), {method:'POST'}).then(()=>{showToast('LOG_PURGED'); fetchEvents();}); }
+        async function deleteDevice(id) {
+            if(development||!confirm('确认删除设备 '+id+'？有历史抓拍的设备会保留。'))return
+            try{
+                const r=await authFetch('/delete_device?device_id='+encodeURIComponent(id),{method:'POST'})
+                if(!r.ok||r.redirected||await r.text()!=='OK')throw Error()
+                showToast('已删除设备');fetchDevices()
+            }catch{showToast('未删除，请检查历史抓拍和权限')}
+        }
         async function analyze(f) {
             try {
                 const r=await authFetch('/analyze',{method:'POST',body:JSON.stringify({filename:f})});

@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>身份验证 | HAWKEYE V1.0</title>
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
     <style>
         :root { --bg: #030507; --accent: #00f3ff; --accent-glow: rgba(0, 243, 255, 0.4); --text: #e0f7fa; --glass: rgba(16, 24, 32, 0.6); }
         body { 
@@ -74,11 +73,11 @@
         <form onsubmit="event.preventDefault(); login()">
             <div class="input-group">
                 <label>Operator ID</label>
-                <input id="u" type="text" autocomplete="off" placeholder="ADMIN">
+                <input id="u" type="text" autocomplete="off" placeholder="管理员账号">
             </div>
             <div class="input-group">
                 <label>Secure Passcode</label>
-                <input id="p" type="password" placeholder="••••••">
+                <input id="p" type="password" autocomplete="current-password" placeholder="管理员密码">
             </div>
             <button id="btn">INITIALIZE</button>
             <div id="err" class="error">⚠ AUTHENTICATION FAILED</div>

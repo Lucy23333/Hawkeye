@@ -47,6 +47,11 @@ test "$(query 'SELECT COUNT(*) FROM events')" = 22
 test "$(query 'SELECT COUNT(DISTINCT event_id) FROM mobile_receipts')" = 22
 test "$(find uploads -type f -name '*.jpg' | wc -l)" = 22
 echo "22 distinct events and 22 evidence files verified"
+node "$src/tests/desk.cjs"
+test "$(query 'SELECT COUNT(*) FROM events')" = 22
+test "$(query 'SELECT COUNT(*) FROM event_history h LEFT JOIN events e ON h.event_id=e.id WHERE e.id IS NULL')" = 0
+test "$(query 'SELECT COUNT(*) FROM event_tasks t LEFT JOIN events e ON t.event_id=e.id WHERE e.id IS NULL')" = 0
+test "$(find uploads -name '*.pending' | wc -l)" = 0
 node "$src/tests/dashboard.cjs"
 node "$src/tests/relay.cjs"
 test "$(query 'SELECT COUNT(*) FROM events')" = 22

@@ -54,7 +54,7 @@ func TestDevelopmentBoundaries(t *testing.T) {
 	}{
 		{address, "", "/", 200}, {"example.org", "", "/", 403}, {address, "https://example.org", "/upload", 403},
 		{address, "", "/camera", 302}, {address, "", "/vision/camera.mjs", 200},
-		{address, "", "/settings", 404}, {address, "", "/analyze", 404}, {address, "", "/delete", 404},
+		{address, "", "/settings", 404}, {address, "", "/analyze", 404}, {address, "", "/delete", 302}, {address, "", "/manage", 302},
 		{address, "", "/uploads/test.jpg", 302}, {address, "", "/api/events", 302}, {address, "", "/api/devices", 302},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+tc.path, nil)

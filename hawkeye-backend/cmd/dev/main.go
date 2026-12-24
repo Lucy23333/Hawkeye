@@ -115,6 +115,9 @@ func serve(container bool) error {
 	if err = storage.EnsureUploadDirs(); err != nil {
 		return err
 	}
+	if err = handlers.RecoverDeletes(db); err != nil {
+		return err
+	}
 	config.AppConfig = models.Config{AdminUser: user, AdminPass: security.HashPassword(password), DeviceKey: uploadKey}
 	handlers.SetTemplates(web.Content)
 	addr := address
@@ -150,15 +153,10 @@ func routes(db *sql.DB) http.Handler {
 	mux.HandleFunc("/api/queue", handlers.AuthMiddleware(handlers.QueueStatusHandler))
 	mux.HandleFunc("/api/events/history", handlers.AuthMiddleware(handlers.HistoryHandler))
 	mux.HandleFunc("/api/devices", handlers.AuthMiddleware(handlers.DevicesAPIHandler))
-	mux.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))
-	mux.HandleFunc("/uploads/", handlers.AuthMiddleware(func(w http.ResponseWriter, r *http.Request) {
-		name := r.URL.Path[len("/uploads/"):]
-		if name == "" || filepath.Base(name) != name || filepath.Ext(name) != ".jpg" {
-			http.NotFound(w, r)
-			return
-		}
-		http.ServeFile(w, r, storage.ImagePath(name))
-	}))
+	mux.HandleFunc("/app", handlers.AuthMiddleware(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", 302) }))
+	mux.HandleFunc("/manage", handlers.AuthMiddleware(handlers.ManageHandler(true)))
+	mux.HandleFunc("/delete", handlers.AuthMiddleware(handlers.DeleteHandler))
+	mux.HandleFunc("/uploads/", handlers.AuthMiddleware(handlers.EvidenceHandler))
 	index, _ := assets.ReadFile("index.html")
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
