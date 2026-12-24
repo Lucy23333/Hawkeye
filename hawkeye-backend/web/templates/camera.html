@@ -50,6 +50,19 @@ button:disabled{cursor:default;opacity:.5}
 #notice.warn{border-left:4px solid #ffb575;color:#ffd4ad}
 footer{flex-wrap:wrap;gap:6px}
 @media(max-width:760px){.grid{grid-template-columns:1fr;gap:12px}figure{min-height:clamp(245px,39dvh,480px)}aside{padding:15px;gap:12px}header{margin-bottom:12px}p{margin-bottom:5px}.row{padding-bottom:8px}#notice{margin-top:12px}}
+header[hidden]{display:none}body:not([data-mobile=""]){background:#1a3446}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script type="module" src="/vision/camera-theme.mjs"></script>
+<style>
+:root[data-theme="day"]{--border:#dce6ee;--soft:#566e80;--ink:#173346;--mint:#08796f;color-scheme:light}
+:root[data-theme="day"] body{background:#eff5f8}
+:root[data-theme="day"] aside,:root[data-theme="day"] select,:root[data-theme="day"] #bounds input,:root[data-theme="day"] #notice{background:white;border-color:#d6e2e9}
+:root[data-theme="day"] #start:not(.on){color:white}
+:root[data-theme="day"] #notice.warn{color:#964518}
+figure{background:linear-gradient(135deg,#204258,#306576);color:#f2ffff}
+figure #idle p,figure #idle small{color:#d2e7ea}
+figure #device,figure svg{color:#98ecde}
 </style>
 </head>
 <body data-mobile="{{if .}}{{.}}{{end}}">

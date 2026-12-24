@@ -1,327 +1,75 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>HAWKEYE | 鹰眼系统 V1.0</title>
-
-    <style>
-        /* --- 核心变量 --- */
-        :root { 
-            --bg: #030304; 
-            --panel: rgba(10, 12, 16, 0.65); 
-            --accent: #00f3ff; 
-            --accent-glow: rgba(0, 243, 255, 0.4);
-            --danger: #ff0055; 
-            --text-main: #e0f7fa;
-            --text-sub: #8899a6;
-            --glass-border: rgba(255, 255, 255, 0.08);
-        }
-        
-        body { 
-            margin: 0; background: var(--bg); color: var(--text-main); 
-            font-family: 'Rajdhani', sans-serif;
-            overflow: hidden; height: 100vh; display: flex; flex-direction: column;
-            user-select: none;
-        }
-
-        /* --- 3D 背景容器 --- */
-        #webgl-container { 
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-            z-index: -1; pointer-events: none;
-        }
-        
-        /* 扫描线纹理叠加 - 增加显示器真实感 */
-        .scanlines {
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 900; pointer-events: none;
-            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
-            background-size: 100% 2px, 3px 100%;
-            opacity: 0.6;
-        }
-        
-        /* 暗角晕影 - 聚焦视线 */
-        .vignette {
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 800; pointer-events: none;
-            background: radial-gradient(circle at 50% 50%, transparent 60%, rgba(0,0,0,0.9) 100%);
-        }
-
-        /* 滚动条隐藏但保留功能 */
-        ::-webkit-scrollbar { width: 0px; }
-        
-        .view-container { 
-            flex: 1; overflow-y: auto; position: relative; scroll-behavior: smooth; 
-            padding-bottom: 90px; z-index: 10;
-        }
-        .view { display: none; padding: 20px; animation: slideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
-        .view.active { display: block; }
-        
-        /* --- 头部设计 --- */
-        .header { 
-            padding: 15px 24px; display: flex; justify-content: space-between; align-items: center; 
-            background: rgba(3, 3, 4, 0.2); backdrop-filter: blur(5px);
-            position: sticky; top: 0; z-index: 50; 
-            border-bottom: 1px solid rgba(0, 243, 255, 0.05);
-        }
-        .logo-box h1 { 
-            margin: 0; font-family: 'JetBrains Mono', monospace; font-size: 16px; 
-            letter-spacing: -1px; color: #fff; text-shadow: 0 0 10px var(--accent-glow);
-            display: flex; align-items: center; gap: 8px;
-        }
-        .pro-tag { 
-            font-size: 9px; background: var(--accent); color: #000; padding: 1px 4px; 
-            border-radius: 2px; font-weight: 800; letter-spacing: 0;
-        }
-        .status-badge { 
-            font-size: 11px; color: var(--accent); font-family: 'JetBrains Mono'; 
-            display: flex; align-items: center; gap: 8px; 
-            background: rgba(0, 243, 255, 0.05); padding: 4px 12px; border-radius: 20px;
-            border: 1px solid rgba(0, 243, 255, 0.2);
-        }
-        .status-dot { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; box-shadow: 0 0 8px var(--accent); animation: blink 2s infinite; }
-
-        /*全息卡片*/
-        .holo-card { 
-            background: var(--panel); 
-            border: 1px solid var(--glass-border);
-            border-radius: 4px;
-            position: relative; overflow: hidden;
-            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-            box-shadow: 0 10px 40px rgba(0,0,0,0.4);
-            transition: transform 0.3s, border-color 0.3s;
-            margin-bottom: 20px;
-        }
-        /* 卡片光泽扫光效果 */
-        .holo-card::before {
-            content: ''; position: absolute; top: 0; left: -100%; width: 50%; height: 100%;
-            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.05), transparent);
-            transform: skewX(-25deg); transition: 0.5s; pointer-events: none;
-        }
-        .holo-card:hover::before { left: 150%; transition: 0.7s; }
-        .holo-card:hover { 
-            border-color: rgba(0, 243, 255, 0.3); 
-            transform: translateY(-2px); 
-            box-shadow: 0 15px 50px rgba(0, 243, 255, 0.05);
-        }
-
-        /* 装饰性边角 (Corner Accents) */
-        .corner-tl { position: absolute; top: 0; left: 0; width: 6px; height: 6px; border-top: 2px solid var(--accent); border-left: 2px solid var(--accent); opacity: 0.5; }
-        .corner-br { position: absolute; bottom: 0; right: 0; width: 6px; height: 6px; border-bottom: 2px solid var(--accent); border-right: 2px solid var(--accent); opacity: 0.5; }
-
-        /* 设备预览图 */
-        .device-preview { height: 180px; background: #000; position: relative; overflow: hidden; }
-        .device-preview img { width: 100%; height: 100%; object-fit: cover; opacity: 0.7; transition: opacity 0.3s; mix-blend-mode: luminosity; } 
-        .holo-card:hover .device-preview img { opacity: 1; mix-blend-mode: normal; }
-        .live-tag { position: absolute; top: 10px; right: 10px; background: var(--danger); color: #fff; padding: 2px 6px; font-size: 10px; font-weight: bold; letter-spacing: 1px; box-shadow: 0 0 15px var(--danger); z-index: 2; }
-        .device-id-overlay { position: absolute; bottom: 10px; left: 10px; font-family: 'JetBrains Mono'; font-size: 24px; font-weight: bold; color: rgba(255,255,255,0.1); pointer-events: none; }
-        
-        .device-info { padding: 15px; border-top: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; align-items: center; }
-        .device-name { font-size: 16px; font-weight: 700; color: #fff; letter-spacing: 0.5px; }
-        .device-meta { font-size: 10px; color: var(--text-sub); font-family: 'JetBrains Mono'; margin-top: 2px; }
-
-        /* 统计数据 */
-        .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 24px; }
-        .stat-box { 
-            background: linear-gradient(135deg, rgba(255,255,255,0.03), rgba(0,0,0,0.2)); 
-            padding: 20px; border: 1px solid var(--glass-border); position: relative; 
-        }
-        .stat-num { font-size: 32px; font-weight: 700; color: #fff; font-family: 'Rajdhani'; line-height: 1; text-shadow: 0 0 20px rgba(0,243,255,0.2); }
-        .stat-label { font-size: 10px; color: var(--accent); text-transform: uppercase; letter-spacing: 2px; margin-top: 8px; opacity: 0.8; }
-
-        /* 告警列表 */
-        .event-item { 
-            display: flex; gap: 15px; padding: 12px; margin-bottom: 8px; 
-            background: rgba(0,0,0,0.3); border-left: 2px solid #333; transition: 0.2s;
-        }
-        .event-item:hover { background: rgba(0, 243, 255, 0.05); border-left-color: var(--accent); }
-        .event-img { width: 80px; height: 50px; background: #111; border: 1px solid #333; object-fit: cover; }
-        .event-content { flex: 1; display: flex; flex-direction: column; justify-content: center; }
-        .btn-analyze { 
-            background: transparent; border: 1px solid var(--accent); color: var(--accent); 
-            font-size: 10px; padding: 4px 10px; margin-top: 6px; align-self: flex-start; 
-            cursor: pointer; font-family: 'JetBrains Mono'; transition: 0.2s;
-        }
-        .btn-analyze:hover { background: var(--accent); color: #000; box-shadow: 0 0 15px var(--accent); }
-
-        /* 底部导航 - 悬浮胶囊 */
-        .bottom-nav-container { position: fixed; bottom: 20px; width: 100%; display: flex; justify-content: center; z-index: 100; pointer-events: none; }
-        .bottom-nav { 
-            background: rgba(10, 12, 16, 0.85); backdrop-filter: blur(16px); 
-            border: 1px solid rgba(255,255,255,0.1); border-radius: 40px; 
-            padding: 0 20px; height: 60px; display: flex; gap: 30px; 
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5); pointer-events: auto;
-        }
-        .nav-item { 
-            display: flex; flex-direction: column; justify-content: center; align-items: center; 
-            width: 50px; cursor: pointer; color: #555; position: relative; transition: 0.3s;
-        }
-        .nav-item.active { color: var(--accent); }
-        .nav-item.active::after { 
-            content: ''; position: absolute; bottom: 5px; width: 4px; height: 4px; 
-            background: var(--accent); border-radius: 50%; box-shadow: 0 0 8px var(--accent);
-        }
-        .nav-icon { font-size: 20px; margin-bottom: 2px; }
-        .nav-label { font-size: 9px; font-weight: 700; font-family: 'Rajdhani'; letter-spacing: 1px; }
-
-        /* 弹窗系统 */
-        .overlay-backdrop { 
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-            background: rgba(0,0,0,0.8); backdrop-filter: blur(8px); z-index: 950;
-            display: none; align-items: center; justify-content: center; opacity: 0; transition: opacity 0.3s;
-        }
-        .overlay-window {
-            width: 90%; max-width: 400px; background: #0a0c10; 
-            border: 1px solid rgba(0, 243, 255, 0.2); box-shadow: 0 0 50px rgba(0,0,0,0.8);
-            transform: scale(0.9); transition: transform 0.3s; position: relative;
-        }
-        .overlay-backdrop.show { opacity: 1; }
-        .overlay-backdrop.show .overlay-window { transform: scale(1); }
-        
-        .win-header { 
-            padding: 15px 20px; background: rgba(0, 243, 255, 0.05); border-bottom: 1px solid rgba(255,255,255,0.05);
-            display: flex; justify-content: space-between; align-items: center;
-        }
-        .win-title { font-family: 'Rajdhani'; font-weight: 700; color: #fff; letter-spacing: 1px; }
-        .win-close { cursor: pointer; color: var(--danger); font-family: 'JetBrains Mono'; font-weight: bold; }
-        .win-body { padding: 25px; }
-
-        input { 
-            width: 100%; background: #050505; border: 1px solid #333; color: var(--accent);
-            padding: 12px; font-family: 'JetBrains Mono'; font-size: 13px; outline: none; box-sizing: border-box;
-            transition: 0.3s; margin-bottom: 15px;
-        }
-        input:focus { border-color: var(--accent); box-shadow: 0 0 15px rgba(0, 243, 255, 0.1); }
-        label { display: block; color: #666; font-size: 10px; margin-bottom: 5px; font-family: 'JetBrains Mono'; }
-        
-        button.primary { 
-            width: 100%; padding: 14px; background: var(--accent); color: #000; font-weight: 800; border: none;
-            font-family: 'Rajdhani'; letter-spacing: 2px; cursor: pointer; transition: 0.3s;
-        }
-        button.primary:hover { background: #fff; box-shadow: 0 0 30px var(--accent); }
-
-        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-        @keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>设备与事件 · Hawkeye</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('hk-theme')||'day'}catch{}</script>
+  <link rel="stylesheet" href="/vision/ui.css">
 </head>
 <body>
-    <div id="webgl-container"></div>
-    <div class="scanlines"></div>
-    <div class="vignette"></div>
-
-    <div id="toast" style="position:fixed;top:20px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.8);border:1px solid var(--accent);color:var(--accent);padding:8px 20px;font-size:12px;z-index:1000;display:none;font-family:'JetBrains Mono'">ACTION_COMPLETED</div>
-    <input type="file" id="avatarInput" style="display: none" accept="image/*" onchange="handleAvatarUpload(this)">
-
-    <div class="header">
-        <div class="logo-box">
-            <h1>HAWKEYE <span class="pro-tag">PRO</span></h1>
-        </div>
-        <div class="status-badge">
-            <div class="status-dot"></div> ONLINE
-        </div>
-    </div>
-
-    <div class="view-container">
-        
-        <div id="view-home" class="view active">
-            <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;padding:0 5px;">
-                <div>
-                    <div style="font-size:10px;color:#666;font-family:'JetBrains Mono'">SECTOR_01</div>
-                    <div style="font-size:18px;font-weight:700;color:#fff;">NODES</div>
+    <div id="toast" role="status" hidden></div>
+    <input type="file" id="avatarInput" hidden accept="image/*" onchange="handleAvatarUpload(this)">
+    <main class="view-container">
+        <section id="view-home" class="view active">
+            <div class="page-head">
+                <div><h1>设备管理</h1><p class="hint" id="preview-summary" role="status">正在核对预览状态…</p></div>
+                <div class="actions">
+                    {{if .Mobile}}<a class="action" href="/pairing">手机配对</a>{{end}}
+                    <button class="main" onclick="promptNewDevice()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>自动值守</button>
                 </div>
-                <div style="font-size:11px;color:var(--accent);cursor:pointer;border-bottom:1px solid var(--accent)" onclick="promptNewDevice()">
-                    ＋ 自动值守
-                </div>
-                {{if .Mobile}}<a href="/pairing" style="color:var(--accent)">手机配对</a>{{end}}
             </div>
-            
-            <div id="preview-summary" role="status" style="font-size:12px;margin:0 5px 14px;line-height:1.6">正在核对预览状态…</div>
-            <div id="device-container">
-                <div style="text-align:center;padding:50px;color:#444;font-family:'JetBrains Mono'">INITIALIZING SCAN...</div>
-            </div>
-        </div>
-
-        <div id="view-dash" class="view">
+            <div id="device-container"></div>
+        </section>
+        <section id="view-dash" class="view">
+            <h1>事件记录</h1>
             <div class="stat-grid">
-                <div class="stat-box">
-                    <div class="stat-num" id="total-count" style="color:var(--danger)">0</div>
-                    <div class="stat-label">全部预警</div>
-                    <div class="corner-tl"></div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-num" id="device-count" style="color:var(--accent)">0</div>
-                    <div class="stat-label">已登记设备</div>
-                    <div class="corner-br"></div>
-                </div>
+                <div class="stat-box"><div class="stat-num" id="total-count">—</div><div class="stat-label">全部预警</div></div>
+                <div class="stat-box"><div class="stat-num" id="device-count">—</div><div class="stat-label">已登记设备</div></div>
             </div>
-
             <div id="overview">正在加载统计…</div>
-            <div style="display:grid;grid-template-columns:1fr 110px;gap:10px;margin-bottom:12px;">
-                <input id="event-search" placeholder="SEARCH EVENTS" oninput="fetchEvents()" style="margin-bottom:0;">
-                <select id="event-status" onchange="fetchEvents()" style="background:#050505;border:1px solid #333;color:var(--accent);font-family:'JetBrains Mono';font-size:12px;padding:0 10px;">
-                    <option value="">ALL</option>
-                    <option value="open">OPEN</option>
-                    <option value="closed">CLOSED</option>
-                </select>
-            </div>
-
-            <div style="margin-top:30px;margin-bottom:10px;font-family:'JetBrains Mono';font-size:11px;color:#666;display:flex;justify-content:space-between;">
-                <span>EVENT_LOG</span>
-                <span>REALTIME_STREAM</span>
+            <div class="rail">
+                <h2>事件明细</h2>
+                <div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;max-width:100%">
+                    <input id="event-search" type="search" placeholder="文件名、分析、标签" aria-label="搜索事件" oninput="fetchEvents()">
+                    <select id="event-status" aria-label="处置状态" onchange="fetchEvents()">
+                        <option value="">全部状态</option>
+                        <option value="open">未关闭</option>
+                        <option value="closed">已关闭</option>
+                    </select>
+                </div>
             </div>
             <div id="event-list"></div>
-        </div>
+        </section>
+        <section id="view-me" class="view">
+            <div class="identity">
+                <button class="avatar" aria-label="更换头像" onclick="document.getElementById('avatarInput').click()">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/></svg>
+                    <img id="user-avatar" hidden alt="" onload="this.hidden=false">
+                </button>
+                <h2 id="disp-username">{{.AdminUser}}</h2><p class="hint" id="account-hint">系统管理员</p>
+            </div>
+            <div class="holo-card menu">
+                <button onclick="openProfileEdit()">账号与密码<span>›</span></button>
+                <button onclick="openSettings()">系统设置<span>›</span></button>
+                <a href="/logout">退出登录<span>→</span></a>
+            </div>
+        </section>
+    </main>
 
-        <div id="view-me" class="view">
-            <div style="text-align:center;margin:40px 0;">
-                <div style="position:relative;display:inline-block;cursor:pointer" onclick="document.getElementById('avatarInput').click()">
-                    <img src="/uploads/avatars/Chihaya_Anon.jpg" id="user-avatar" style="width:100px;height:100px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);padding:4px;background:rgba(0,0,0,0.5);">
-                    <div style="position:absolute;bottom:0;right:0;background:var(--accent);color:#000;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:16px">+</div>
-                </div>
-                <h2 id="disp-username" style="margin:15px 0 5px;font-family:'Rajdhani';letter-spacing:1px;font-size:24px;">Chihaya_Anon</h2>
-                <div style="color:#666;font-family:'JetBrains Mono';font-size:11px;">ID: 89757 • LEVEL 4 ADMINISTRATOR</div>
-            </div>
-
-            <div class="holo-card" style="padding:0;">
-                <div onclick="openProfileEdit()" style="padding:20px;border-bottom:1px solid rgba(255,255,255,0.05);cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
-                    <span style="font-size:14px;">IDENTITY CONFIG</span> <span style="color:var(--accent)">></span>
-                </div>
-                <div onclick="openSettings()" style="padding:20px;border-bottom:1px solid rgba(255,255,255,0.05);cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
-                    <span style="font-size:14px;">SYSTEM PARAMS</span> <span style="color:var(--accent)">></span>
-                </div>
-                <div onclick="location.href='/logout'" style="padding:20px;cursor:pointer;color:var(--danger);display:flex;justify-content:space-between;align-items:center;">
-                    <span style="font-size:14px;font-weight:bold">DISCONNECT</span> <span>[X]</span>
-                </div>
-            </div>
-        </div>
-
-    </div>
-
-    <div class="bottom-nav-container">
-        <div class="bottom-nav">
-            <a href="/app" style="color:#7de6c9;text-decoration:none;font-size:13px">工作台</a>
-            <div class="nav-item active" id="nav-home" onclick="switchTab('home')">
-                <div class="nav-icon">⚆</div><div class="nav-label">NODES</div>
-            </div>
-            <div class="nav-item" id="nav-dash" onclick="switchTab('dash')">
-                <div class="nav-icon">⚡</div><div class="nav-label">INTEL</div>
-            </div>
-            <div class="nav-item" id="nav-me" {{if .Development}}style="display:none"{{end}} onclick="switchTab('me')">
-                <div class="nav-icon">⌬</div><div class="nav-label">USER</div>
-            </div>
-        </div>
-    </div>
 
     <div id="settings-overlay" class="overlay-backdrop">
         <div class="overlay-window">
-            <div class="win-header"><span class="win-title">SYSTEM_CONFIG</span><span class="win-close" onclick="closeSettings()">[ESC]</span></div>
+            <div class="win-header"><span class="win-title">系统设置</span><span class="win-close" onclick="closeSettings()">关闭</span></div>
             <div class="win-body">
                 <form onsubmit="event.preventDefault(); saveConfig()">
-                    <label>AI_ENDPOINT</label><input id="s-ep" value="{{.AIEndpoint}}">
-                    <label>ACCESS_TOKEN</label><input id="s-key" type="password" placeholder="留空保持原密钥">
-                    <label>MODEL_VERSION</label><input id="s-model" value="{{.AIModel}}">
-                    <label>DEVICE_KEY</label><input id="s-device-key" type="password" autocomplete="new-password" placeholder="留空保持设备密钥">
+                    <label>分析服务地址</label><input id="s-ep" value="{{.AIEndpoint}}">
+                    <label>分析服务密钥</label><input id="s-key" type="password" placeholder="留空保持原密钥">
+                    <label>模型名称</label><input id="s-model" value="{{.AIModel}}">
+                    <label>设备密钥</label><input id="s-device-key" type="password" autocomplete="new-password" placeholder="留空保持设备密钥">
                     <label>关键词（仅供参考，不触发通知）</label><input id="s-keywords" value="{{.AlertKeywords}}">
-                    <label>UPLOAD_RETENTION_DAYS</label><input id="s-retention" type="number" min="1" value="{{.UploadRetentionDays}}">
-                    <button class="primary">COMMIT CHANGES</button>
+                    <label>图片保留天数</label><input id="s-retention" type="number" min="1" value="{{.UploadRetentionDays}}">
+                    <button class="primary">保存设置</button>
                 </form>
             </div>
         </div>
@@ -329,12 +77,12 @@
 
     <div id="profile-overlay" class="overlay-backdrop">
         <div class="overlay-window">
-            <div class="win-header"><span class="win-title">IDENTITY_MGMT</span><span class="win-close" onclick="closeProfileEdit()">[ESC]</span></div>
+            <div class="win-header"><span class="win-title">账号与密码</span><span class="win-close" onclick="closeProfileEdit()">关闭</span></div>
             <div class="win-body">
                 <form onsubmit="event.preventDefault(); saveProfile()">
-                    <label>ALIAS</label><input id="p-user" value="{{.AdminUser}}">
-                    <label>PASSPHRASE</label><input id="p-pass" type="password" placeholder="Unchanged">
-                    <button class="primary">UPDATE RECORD</button>
+                    <label>账号</label><input id="p-user" value="{{.AdminUser}}">
+                    <label>新密码</label><input id="p-pass" type="password" placeholder="留空保持原密码">
+                    <button class="primary">保存修改</button>
                 </form>
             </div>
         </div>
@@ -347,6 +95,21 @@
 
     <script>
         const development={{.Development}};
+        const remote=location.protocol==='https:'
+        const avatar={{.Avatar}}
+        if(avatar)document.getElementById('user-avatar').src='/uploads/avatars/'+encodeURIComponent(avatar)
+        if(remote){
+            document.querySelectorAll('.menu button').forEach(btn=>btn.hidden=true)
+            document.querySelector('.avatar').disabled=true
+            document.getElementById('account-hint').textContent='远程访问 · 编辑账号和系统设置请使用本机入口'
+        }
+        document.addEventListener('keydown',event=>{
+            if(event.key==='Escape'){
+                closeHUD()
+                closeSettings()
+                closeProfileEdit()
+            }
+        })
         function getCookie(name) {
             const parts = (`; ${document.cookie}`).split(`; ${name}=`);
             if (parts.length === 2) return parts.pop().split(';').shift();
@@ -373,29 +136,21 @@
             return escapeHTML(value).replace(/`/g, '&#96;');
         }
         // --- 应用逻辑 ---
-        window.onload = function() {
-            localStorage.removeItem('deviceKey');
-            switchTab(new URLSearchParams(location.search).get('tab')==='me'&&!development?'me':'home',false);
-        };
-
-        function playAudio(type) {
-            // const audio = new Audio('/sounds/click.mp3'); audio.play();
-        }
-
+        let toastTimer
         function showToast(msg) {
-            const t = document.getElementById('toast'); 
-            t.innerText = "[SYS] " + msg; t.style.display = 'block';
-            setTimeout(() => t.style.display = 'none', 2000);
+            const t=document.getElementById('toast')
+            t.textContent=msg
+            t.hidden=false
+            clearTimeout(toastTimer)
+            toastTimer=setTimeout(()=>t.hidden=true,4200)
         }
 
-        function switchTab(tab, animate) {
-            playAudio('click');
-            document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-            document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
-            document.getElementById('view-'+tab).classList.add('active');
-            document.getElementById('nav-'+tab).classList.add('active');
-            localStorage.setItem('lastTab', tab);
-            
+        function switchTab(tab) {
+            document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='view-'+tab))
+            document.querySelectorAll('.nav-item').forEach(b=>b.removeAttribute('aria-current'))
+            document.getElementById('nav-'+tab).setAttribute('aria-current','page')
+            window.scrollTo(0,0)
+            document.querySelector('.view-container').scrollTop=0
             suspendPreviews()
             if(tab !== 'me') fetchDevices();
             if(tab === 'dash') {
@@ -431,21 +186,24 @@
             const card = document.createElement('div')
             card.className = 'holo-card device-card'
             card.dataset.deviceId = id
-            card.innerHTML = '<div class="corner-tl"></div><div class="corner-br"></div>' +
-                '<div class="device-preview"><div class="live-tag"></div><img hidden alt="预览画面"></div>' +
+            card.innerHTML = '<div class="device-preview"><div class="live-tag"></div><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3l18 18M5 6H3v12h12v-3m0-5V6H9m6 5 6-4v10l-3-2"/></svg><img hidden alt="预览画面"></div>' +
                 '<div class="device-info"><div><div class="device-name"></div><div class="device-meta"></div></div>' +
-                '<div class="device-action" style="color:var(--accent);font-size:12px"></div></div>' +
-                '<button type="button" class="del-btn" style="position:absolute;bottom:12px;right:72px;z-index:10;color:#bbb;background:none;border:none;cursor:pointer;width:auto;padding:4px">✕</button>'
+                '<button class="del-btn" type="button">移除</button><div class="device-action"></div></div>'
             card.querySelector('.device-name').textContent = id
             const relay = id.startsWith('FEED-')
-            card.querySelector('.device-action').textContent = relay ? '仅预览' : '设备详情'
-            if (relay) card.style.cursor = 'default'
+            card.querySelector('.device-action').textContent = relay ? '仅预览' : id.startsWith('MOB-') ? (remote?'手机设备':'配对管理') : '打开值守 ›'
+            if (relay || (remote && id.startsWith('MOB-'))) card.style.cursor = 'default'
             else card.onclick = () => {
                 if (id.startsWith('MOB-')) location.href = '/pairing'
                 else openHUD(id)
             }
+            if(card.onclick){
+                card.querySelector('.device-action').tabIndex=0
+                card.querySelector('.device-action').setAttribute('role','button')
+                card.querySelector('.device-action').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();card.click()}}
+            }
             const remove = card.querySelector('.del-btn')
-            remove.hidden=development||id.startsWith('MOB-')
+            remove.hidden=development||remote||id.startsWith('MOB-')
             remove.setAttribute('aria-label','删除设备 '+id)
             remove.onclick = e => { e.stopPropagation(); deleteDevice(id) }
             cards.append(card)
@@ -485,17 +243,22 @@
                 if (!homeVisible()) return
                 const live = devices.filter(d=>d.preview_live).length
                 const lost = devices.filter(d=>d.enabled && d.id.startsWith('FEED-') && !d.preview_live).length
-                summary.textContent = '预览在线 '+live+' / '+devices.length+' · 视频源离线 '+lost+' · 近 10 秒收到预览帧'
+                summary.textContent = '预览在线 '+live+' / '+devices.length+' · 视频源离线 '+lost+' · 统计最近 10 秒'
                 summary.style.color = lost ? 'var(--danger)' : 'var(--text-sub)'
                 const old = new Map([...cards.querySelectorAll('.device-card')].map(c=>[c.dataset.deviceId,c]))
-                if (!old.size) cards.textContent = ''
+                if (!old.size && devices.length) cards.textContent = ''
                 for (const dev of devices) {
                     const card = old.get(dev.id) || createDeviceCard(dev.id)
                     old.delete(dev.id)
                     refreshCard(card,dev)
                 }
                 old.forEach(card=>card.remove())
-                if (!devices.length) cards.textContent = '暂无设备'
+                if (!devices.length && !cards.querySelector('.empty')) {
+                    const empty=document.createElement('div')
+                    empty.className='empty'
+                    empty.textContent='暂无设备。使用「自动值守」开始采集后，在这里查看设备与共享画面。'
+                    cards.replaceChildren(empty)
+                }
             } catch {
                 if (request !== deviceRequest) return
                 cards.replaceChildren()
@@ -510,28 +273,35 @@
         document.addEventListener('visibilitychange',()=>document.hidden ? suspendPreviews() : fetchDevices())
 
 
+        let eventsRevision=0
         function fetchEvents() {
+            const revision=++eventsRevision
             const q = document.getElementById('event-search') ? document.getElementById('event-search').value : '';
             const status = document.getElementById('event-status') ? document.getElementById('event-status').value : '';
             const params = new URLSearchParams();
             if (q) params.set('q', q);
             if (status) params.set('status', status);
             const url = '/api/events' + (params.toString() ? '?' + params.toString() : '');
-            authFetch(url).then(r=>r.json()).then(d => {
+            authFetch(url).then(r=>{if(!r.ok||r.redirected)throw Error();return r.json()}).then(d => {
+                if(revision!==eventsRevision)return
+                if(!d.events?.length){
+                    document.getElementById('event-list').innerHTML='<div class="empty">没有匹配的事件</div>'
+                    return
+                }
 
                 document.getElementById('event-list').innerHTML = (d.events || []).map(e => 
                     `<div class="event-item" data-filename="${escapeAttr(e.Filename || '')}">
                         <a href="/uploads/${encodeURIComponent(e.Filename || '')}" target="_blank"><img src="/uploads/${encodeURIComponent(e.Filename || '')}" class="event-img"></a>
                         <div class="event-content">
-                            <div style="color:var(--accent);font-weight:bold;font-size:12px;font-family:'JetBrains Mono'">⚠ ${escapeHTML(e.DeviceID || '')}</div>
-                            <div style="font-size:11px;color:#ccc;margin:2px 0">${escapeHTML((e.Rule?.reason || '历史记录') + ' · ' + (e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中')))}</div>
-                            <div style="font-size:10px;color:#888;font-family:'JetBrains Mono'">STATUS: ${escapeHTML(e.Status || 'open')} • AI: ${escapeHTML(e.AnalysisStatus || 'pending')} ${e.AnalysisError ? '• ERR: ' + escapeHTML(e.AnalysisError) : ''} ${e.Tags ? '• TAGS: ' + escapeHTML(e.Tags) : ''}</div>
-                            <div style="font-size:10px;color:#666;font-family:'JetBrains Mono'">${escapeHTML(e.CaptureTime || '')}</div>
+                            <strong>${escapeHTML(e.DeviceID || '')}</strong>
+                            <small>#${Number(e.ID)} · ${escapeHTML(e.CaptureTime || '')} · ${e.Status==='closed'?'已关闭':'未关闭'}</small>
+                            <div>${escapeHTML(e.Rule?.reason || '历史记录')} · ${escapeHTML(e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中'))}</div>
+                            ${e.Tags?'<small>'+escapeHTML(e.Tags)+'</small>':''}
                             <button class="he-link" data-history="${Number(e.ID)}">时间线</button>
-                            ${!development && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">INIT_AI_SCAN</button>` : ''}
-                            ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">ACK</button>` : ''}
+                            ${!development && !remote && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">重新分析</button>` : ''}
+                            ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">确认关闭</button>` : ''}
                         </div>
-                        <button class="event-delete" style="color:#ffb2a4;background:none;border:none;cursor:pointer;width:auto;padding:5px">删除抓拍</button>
+                        <button class="event-delete">删除抓拍</button>
                     </div>`
                 ).join('');
 
@@ -559,12 +329,14 @@
                         analyze(btn.dataset.filename || '');
                     });
                 });
+            }).catch(()=>{
+                if(revision===eventsRevision)document.getElementById('event-list').textContent='暂时无法读取事件，请检查连接或重新登录'
             });
         }
 
         //功能函数
         async function deleteDevice(id) {
-            if(development||!confirm('确认删除设备 '+id+'？有历史抓拍的设备会保留。'))return
+            if(development||remote||!confirm('确认删除设备 '+id+'？有历史抓拍的设备会保留。'))return
             try{
                 const r=await authFetch('/delete_device?device_id='+encodeURIComponent(id),{method:'POST'})
                 if(!r.ok||r.redirected||await r.text()!=='OK')throw Error()
@@ -598,15 +370,16 @@
                 upload_retention_days:Number(document.getElementById('s-retention').value || 30),
                 admin_user:"{{.AdminUser}}"
             };
-            authFetch('/settings', {method:'POST', body:JSON.stringify(d)}).then(()=>{
+            authFetch('/settings', {method:'POST', body:JSON.stringify(d)}).then(async r=>{
+                if(!r.ok||r.redirected||(await r.json()).status!=='ok')throw Error()
                 document.getElementById('s-device-key').value = '';
                 closeSettings();
-                showToast('CONFIG_SAVED');
-            });
+                showToast('已保存设置');
+            }).catch(()=>showToast('保存失败，请核对权限与连接'));
         }
         function saveProfile() {
              const u=document.getElementById('p-user').value, p=document.getElementById('p-pass').value;
-             authFetch('/api/update_profile',{method:'POST', body:JSON.stringify({username:u, password:p})}).then(()=>{ closeProfileEdit(); showToast('PROFILE_UPDATED'); location.reload(); });
+             authFetch('/api/update_profile',{method:'POST', body:JSON.stringify({username:u, password:p})}).then(r=>{ if(!r.ok||r.redirected)throw Error();closeProfileEdit();location.reload() }).catch(()=>showToast('修改失败，请检查账号和权限'));
         }
         function handleAvatarUpload(input) {
             if (input.files && input.files[0]) {
@@ -615,71 +388,25 @@
             }
         }
 
-    //启动 SSE 监听
     function initAlertSystem() {
-        console.log("连接报警系统...");
-        const evtSource = new EventSource('/api/events/subscribe');
-        evtSource.onmessage = function(event) {
-            // 解析后端发来的 JSON
-            const data = JSON.parse(event.data);
-            
-            if (data.type === "ALERT") {
-                console.log("收到警报:", data);
-                showRedAlert(data);
-            }
-        };
-
-        evtSource.onerror = function() {
-            if (evtSource.readyState === EventSource.CLOSED) showToast('预警连接已关闭，请检查登录状态');
-        };
+        const live=document.getElementById('live')
+        const stream=new EventSource('/api/events/subscribe')
+        stream.onopen=()=>{live.textContent='预警已连接';live.className='online'}
+        stream.onerror=()=>{live.textContent=stream.readyState===2?'请重新登录':'预警重连中';live.className=''}
+        stream.onmessage=event=>{
+            const data=JSON.parse(event.data)
+            if(data.type!=='ALERT')return
+            showToast('新预警 #'+data.event_id+' · '+data.device_id+' · '+data.content)
+            if(document.getElementById('view-dash').classList.contains('active'))fetchEvents()
+            document.dispatchEvent(new Event('hawkeye:refresh'))
+        }
     }
-
-    //红色弹窗特效
-    function showRedAlert(data) {
-        // new Audio('/static/alarm.mp3').play().catch(e=>{});
-
-        //创建全屏闪烁层
-        const overlay = document.createElement('div');
-        overlay.style.position = 'fixed';
-        overlay.style.top = '0';
-        overlay.style.left = '0';
-        overlay.style.width = '100vw';
-        overlay.style.height = '100vh';
-        overlay.style.backgroundColor = 'rgba(255, 0, 0, 0.3)';
-        overlay.style.zIndex = '9999';
-        overlay.style.display = 'flex';
-        overlay.style.justifyContent = 'center';
-        overlay.style.alignItems = 'center';
-        overlay.style.pointerEvents = 'none';
-        overlay.innerHTML = `
-            <div style="background: #000; border: 2px solid #ff0000; padding: 20px; color: #ff0000; text-align: center; box-shadow: 0 0 50px #ff0000;">
-                <h1 style="font-size: 3em; margin: 0;">人员预警 · 请复核</h1>
-                <h3 style="color: #fff;">${escapeHTML(data.device_id)} | ${escapeHTML(data.time)}</h3>
-                <p style="color: #ccc; font-size: 1.2em;">${escapeHTML(data.content)}</p>
-                <img src="${escapeAttr(data.image)}" style="max-height: 300px; border: 1px solid #ff0000; margin-top: 10px;">
-            </div>
-        `;
-        
-        document.body.appendChild(overlay);
-
-        //闪烁动画
-        let flashCount = 0;
-        const interval = setInterval(() => {
-            overlay.style.visibility = (overlay.style.visibility === 'hidden') ? 'visible' : 'hidden';
-            flashCount++;
-            if (flashCount > 10) {
-                clearInterval(interval);
-                document.body.removeChild(overlay);
-            }
-        }, 300);
-        
-        //同时刷新左侧的事件列表
-        fetchEvents();document.dispatchEvent(new Event('hawkeye:refresh'));
-    }
-
-    // 页面加载完成后启动
-    window.addEventListener('load', initAlertSystem);
     </script>
-<script type="module" src="/vision/history.mjs"></script>
+    <script type="module">
+        import {shell} from '/vision/shell.mjs'
+        import '/vision/history.mjs'
+        shell(development,switchTab)
+        initAlertSystem()
+    </script>
 </body>
 </html>

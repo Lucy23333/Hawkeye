@@ -1,126 +1,68 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>身份验证 | HAWKEYE V1.0</title>
-    <style>
-        :root { --bg: #030507; --accent: #00f3ff; --accent-glow: rgba(0, 243, 255, 0.4); --text: #e0f7fa; --glass: rgba(16, 24, 32, 0.6); }
-        body { 
-            margin: 0; background: var(--bg); color: var(--text); 
-            font-family: 'Share Tech Mono', monospace; height: 100vh; 
-            display: flex; justify-content: center; align-items: center; overflow: hidden;
-            background-image: 
-                linear-gradient(rgba(0, 243, 255, 0.03) 1px, transparent 1px),
-                linear-gradient(90deg, rgba(0, 243, 255, 0.03) 1px, transparent 1px);
-            background-size: 30px 30px;
-        }
-        /* 增加一个暗角晕影，让视线集中在中间 */
-        body::after { content:''; position:fixed; top:0; left:0; width:100%; height:100%; background: radial-gradient(circle at 50% 50%, transparent 20%, #000 100%); pointer-events: none; }
-        
-        .login-card { 
-            width: 340px; padding: 40px; 
-            background: var(--glass); 
-            border: 1px solid rgba(0, 243, 255, 0.1); 
-            border-left: 2px solid var(--accent);
-            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-            box-shadow: 0 0 40px rgba(0, 0, 0, 0.6); 
-            position: relative; overflow: hidden;
-            transform: skewX(-2deg);
-        }
-        
-        /* 扫描线动画 */
-        .scan-line { position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: var(--accent); opacity: 0.5; box-shadow: 0 0 10px var(--accent); animation: scan 3s infinite linear; pointer-events: none; }
-        
-        h1 { margin: 0; font-family: 'Orbitron', sans-serif; font-size: 36px; letter-spacing: 2px; color: #fff; text-shadow: 0 0 15px var(--accent); }
-        p { font-size: 10px; color: var(--accent); margin: 5px 0 30px; letter-spacing: 4px; opacity: 0.7; }
-        
-        .input-group { margin-bottom: 25px; position: relative; }
-        label { display: block; font-size: 10px; color: #8899ac; margin-bottom: 8px; text-transform: uppercase; }
-        input { 
-            width: 100%; padding: 15px; background: rgba(0,0,0,0.3); 
-            border: 1px solid #333; color: var(--accent); 
-            font-family: 'Share Tech Mono'; font-size: 16px; outline: none; 
-            transition: 0.3s; box-sizing: border-box; 
-        }
-        input:focus { border-color: var(--accent); background: rgba(0, 243, 255, 0.05); box-shadow: 0 0 15px rgba(0, 243, 255, 0.1); }
-        
-        button { 
-            width: 100%; padding: 15px; background: rgba(0, 243, 255, 0.1); 
-            color: var(--accent); border: 1px solid var(--accent); 
-            font-family: 'Orbitron', sans-serif; font-weight: bold; font-size: 16px; 
-            cursor: pointer; transition: 0.3s; letter-spacing: 2px; margin-top: 10px; 
-            text-transform: uppercase;
-        }
-        button:hover { background: var(--accent); color: #000; box-shadow: 0 0 25px var(--accent); }
-        
-        .error { 
-            color: #ff2a6d; font-size: 12px; margin-top: 20px; text-align: center;
-            padding: 10px; border: 1px solid rgba(255, 42, 109, 0.3); background: rgba(255, 42, 109, 0.05);
-            display: none; animation: shake 0.3s; 
-        }
-        
-        @keyframes scan { 0% { top: -10%; opacity: 0; } 50% { opacity: 1; } 100% { top: 110%; opacity: 0; } }
-        @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · Hawkeye</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 15% 0,#caeee7,transparent 65%),linear-gradient(130deg,#f3f7fa,#e1eaf8);min-height:100vh;min-height:100dvh;display:grid;place-items:center;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#193447;padding:24px}
+main{display:grid;grid-template-columns:1.02fr 1fr;width:min(906px,100%);background:white;border-radius:26px;overflow:hidden;box-shadow:0 30px 80px #25466817,0 2px 6px #34557009}
+aside{background:linear-gradient(155deg,#173c54,#296676 45%,#86cbc1);position:relative;isolation:isolate;overflow:hidden;padding:42px;color:white;min-height:530px}
+.landscape{position:absolute;width:100%;height:100%;inset:0;z-index:-1}
+.brand{display:flex;align-items:center;gap:10px;font-size:18px;letter-spacing:.15em;font-weight:800}.brand svg{width:37px}
+aside strong{display:block;font-size:29px;font-weight:600;letter-spacing:.04em;margin-top:60px}
+aside small{color:#e2faf5;font-size:14px}
+form{padding:54px 12%;align-self:center}
+h1{font-size:28px;margin:0 0 4px}p{color:#607989;margin:0 0 24px;font-size:14px}
+label{display:block;font-weight:600;margin:16px 0 7px;font-size:14px}
+input{border:1px solid #d2e0e8;background:#f8fbfd;padding:12px 14px;border-radius:11px;width:100%;font:inherit;color:inherit;outline:none}
+input:focus{border-color:#10857a;box-shadow:0 0 0 3px #1da99420}
+button{font:inherit;font-weight:600;background:#087b71;color:white;border:none;border-radius:11px;width:100%;padding:13px;margin-top:26px;cursor:pointer}
+button:hover{background:#07675f}button:disabled{opacity:.65}
+#err{font-size:13px;color:#b34438;margin-top:10px}
+@media(max-width:700px){body{padding:18px}main{max-width:440px;grid-template-columns:100%}aside{min-height:125px;padding:24px}aside strong,aside small{display:none}form{padding:28px 8% 36px}h1{font-size:24px}input{font-size:16px}}
+</style>
 </head>
 <body>
-    <div class="login-card">
-        <div class="scan-line"></div>
-        <h1>HAWKEYE</h1>
-        <p>System Access Interface</p>
-        
-        <form onsubmit="event.preventDefault(); login()">
-            <div class="input-group">
-                <label>Operator ID</label>
-                <input id="u" type="text" autocomplete="off" placeholder="管理员账号">
-            </div>
-            <div class="input-group">
-                <label>Secure Passcode</label>
-                <input id="p" type="password" autocomplete="current-password" placeholder="管理员密码">
-            </div>
-            <button id="btn">INITIALIZE</button>
-            <div id="err" class="error">⚠ AUTHENTICATION FAILED</div>
-        </form>
-    </div>
-
-    <script>
-        function login() {
-            const btn = document.getElementById('btn');
-            const u = document.getElementById('u').value;
-            const p = document.getElementById('p').value;
-            const err = document.getElementById('err');
-            
-            btn.innerText = "VERIFYING..."; 
-            btn.style.opacity = "0.7";
-            
-            fetch('/login', { 
-                method: 'POST', 
-                body: JSON.stringify({username: u, password: p}) 
-            }).then(r => {
-                if (r.ok) { 
-                    btn.innerText = "ACCESS GRANTED"; 
-                    btn.style.background = "#00ff88"; 
-                    btn.style.color = "#000";
-                    btn.style.boxShadow = "0 0 20px #00ff88";
-                    setTimeout(() => location.href = '/app', 500); 
-                } else { 
-                    throw new Error(); 
-                }
-            }).catch(() => {
-                btn.innerText = "INITIALIZE"; 
-                btn.style.opacity = "1"; 
-                btn.style.background = "rgba(255, 42, 109, 0.1)";
-                btn.style.borderColor = "#ff2a6d";
-                btn.style.color = "#ff2a6d";
-                setTimeout(() => {
-                    btn.style.background = "rgba(0, 243, 255, 0.1)";
-                    btn.style.borderColor = "#00f3ff";
-                    btn.style.color = "#00f3ff";
-                }, 1500);
-                err.style.display = "block";
-            });
-        }
-    </script>
+<main>
+<aside>
+ <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#8aebd4" d="M1 5 18 12 35 5 29 20 18 31 7 20Z"/><path fill="#174057" d="m6 11 11 5-5 3zm24 0-11 5 5 3zM18 19l3 2-3 6-3-6Z"/></svg>HAWKEYE</div>
+ <strong>鹰眼值守系统</strong>
+ <small>设备监看 · 人员预警 · 事件复核</small>
+ <svg class="landscape" viewBox="0 0 440 530" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+ <defs><linearGradient id="mist" x2="0" y2="1"><stop stop-color="#b7f4d9" stop-opacity=".56"/><stop offset="1" stop-color="#3a8792" stop-opacity=".12"/></linearGradient></defs>
+ <g stroke="#ddfff6" fill="none" opacity=".17"><circle cx="326" cy="315" r="113"/><circle cx="326" cy="315" r="160"/><circle cx="326" cy="315" r="209"/><path d="M0 315H440M326 0V530" stroke-dasharray="4 8"/></g>
+ <circle cx="326" cy="315" r="52" fill="#dcf5d8"/>
+ <path fill="url(#mist)" d="M0 308 60 273 108 308 127 307 149 321 190 302 234 328 283 289 343 327 410 292 440 314V530H0Z"/>
+ <path fill="#3f8590" d="M0 280 42 312 57 309 116 352 162 335 192 350 220 343 280 377 361 317 380 325 440 301V530H0Z"/>
+ <path fill="#286470" d="M0 324 41 356 110 384 166 372 238 394 272 388 327 364 349 380 407 353 440 338V530H0Z"/>
+ <path fill="#205162" d="M0 364 59 404 92 414 125 405 243 449 350 399 394 406 440 378V530H0Z"/>
+ <path fill="#163e53" d="M0 429 85 459 118 454 190 478 280 460 321 468 440 415V530H0Z"/>
+ </svg>
+</aside>
+<form>
+ <h1>登录工作台</h1><p>请使用管理员账号继续</p>
+ <label for="u">账号</label><input id="u" autocomplete="username" placeholder="管理员账号" required>
+ <label for="p">密码</label><input id="p" type="password" autocomplete="current-password" placeholder="管理员密码" required>
+ <button id="btn">登录</button>
+ <div id="err" role="alert"></div>
+</form>
+</main>
+<script>
+document.querySelector('form').onsubmit=async event=>{
+ event.preventDefault()
+ const btn=document.getElementById('btn'),err=document.getElementById('err')
+ if(btn.disabled)return
+ btn.disabled=true;btn.textContent='正在登录…';err.textContent=''
+ try{
+  const res=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   username:document.getElementById('u').value,password:document.getElementById('p').value})})
+  if(res.ok && await res.text()==='OK'){location.replace('/app');return}
+  err.textContent=res.status===429?'登录尝试过多，请稍后再试':res.status===401?'账号或密码有误，请重新输入':'登录失败，请检查服务状态'
+ }catch{err.textContent='暂时无法连接，请检查网络'}
+ btn.disabled=false;btn.textContent='登录'
+}
+</script>
 </body>
 </html>

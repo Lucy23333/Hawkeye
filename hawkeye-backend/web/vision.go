@@ -6,7 +6,7 @@ import (
 	"path"
 )
 
-//go:embed vision/*.mjs vision/*.onnx vision/*.wasm vision/*.txt vision/LICENSE
+//go:embed vision/*.css vision/*.mjs vision/*.onnx vision/*.wasm vision/*.txt vision/LICENSE
 var assets embed.FS
 
 var assetHandler = http.FileServer(http.FS(assets))
@@ -20,6 +20,8 @@ func Vision(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	switch path.Ext(r.URL.Path) {
+	case ".css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	case ".mjs":
 		w.Header().Set("Content-Type", "text/javascript")
 	case ".wasm":

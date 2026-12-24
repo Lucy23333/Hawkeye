@@ -1,3 +1,4 @@
+import {shell} from './shell.mjs'
 import {removeCapture} from './remove.mjs'
 const dev=document.body.dataset.mode==='dev'
 const env=dev?'本机开发':'试运行'
@@ -11,61 +12,17 @@ const icons={
   clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2'
 }
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[k]+'"/></svg>'
-document.head.insertAdjacentHTML('beforeend',`<style>
-*{box-sizing:border-box}body{margin:0;background:#09141d;color:#edf6f6;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color-scheme:dark}
-:root{--mint:#7de6c9;--line:#2a424f;--muted:#a4bdc9;--panel:#10212d}
-main,.top{width:min(1200px,91%);margin:auto}
-header{border-bottom:1px solid var(--line);background:#0c1b25}
-.top,.row,nav,.rail,button,a,.pill,.tags,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.top,.row,.rail{justify-content:space-between}
-.top{padding:16px 0}.brand{font:bold 18px system-ui;letter-spacing:2px;display:flex;align-items:center;gap:10px}
-svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.brand svg{color:var(--mint);width:31px;height:31px}
-.pill{font:500 12px system-ui;letter-spacing:0;color:var(--mint);padding:5px 10px;background:#163934;border-radius:5px}
-.dev{background:#453021;color:#ffd087}
-main{padding:32px 0 64px}h1,h2,p{margin:0}h1{font-size:clamp(23px,3vw,32px);letter-spacing:1px}h2{font-size:19px}
-small,output,.hint{color:var(--muted);font-size:13px}
-a,button,select,input{font:500 14px system-ui;color:#dcebf0;border:1px solid #345161;background:#152c39;border-radius:8px;padding:9px 14px;text-decoration:none;min-height:39px}
-a,button,select{cursor:pointer}button:disabled{opacity:.62;cursor:default}a:hover,button:enabled:hover{border-color:var(--mint)}
-nav a{background:none;border-color:transparent;color:#bcd0d9;padding:7px 9px}
-button.main{background:var(--mint);color:#08261f;font-weight:700;padding:12px 20px;border:0}
-button.main:hover{background:#99f4dd}button[aria-pressed=true]{color:var(--mint);border-color:#44897e;background:#133733}
-#live{font-size:13px;color:#ffbc80}#live:before{content:"";display:inline-block;background:currentColor;border-radius:50%;width:7px;height:7px;margin-right:7px}#live.online{color:var(--mint)}
-#desk #overview{margin:24px 0;padding:20px 24px;align-items:center;background:linear-gradient(110deg,#112935,#0e1f2b)}
-#desk #overview b{font-size:21px;color:var(--mint)}
-#watch{border:1px solid var(--line);border-radius:12px;margin-top:16px;overflow:hidden}
-iframe{width:100%;border:0;display:block;height:72vh}
-#watch .row{padding:12px 18px;background:#112632}
-.rail{margin:24px 0 12px}.tools{gap:7px}#search{width:200px;max-width:100%}
-#events{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,335px),1fr));gap:18px;margin-top:14px}
-article,.empty{border:1px solid var(--line);background:var(--panel);border-radius:13px;overflow:hidden}
-.photo{position:relative;display:block;border:0;border-radius:0;padding:0;background:#050e15}
-.photo img{width:100%;display:block;aspect-ratio:16/9;object-fit:contain}
-.photo span{position:absolute;top:12px;left:12px;background:#12222ded;border:1px solid #41545e;font-weight:600;border-radius:6px;padding:4px 10px;font-size:12px}
-.photo .alert{background:#482815eb;color:#ffc384;border-color:#915d33}
-.photo .closed{color:var(--mint)}
-.content{padding:16px;overflow-wrap:anywhere}.content p{margin:8px 0 2px}.content strong{font-size:16px}.content .desc{color:#acc4d0;font-size:13px;margin-top:4px;white-space:pre-line}
-footer{border-top:1px solid var(--line);margin-top:15px;padding-top:12px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-footer button{font-size:13px;padding:7px 10px}.danger{margin-left:auto;background:none;border-color:transparent;color:#ffb2a4}
-#notice:not(:empty),#feedback:not(:empty){padding:12px 16px;border-radius:8px;margin:12px 0;background:#3a3024;color:#ffd49e;overflow-wrap:anywhere}
-#feedback:not(:empty){position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#204853;color:white;z-index:5;box-shadow:0 4px 20px #0008;width:max-content;max-width:92%}
-.empty{grid-column:1/-1;padding:44px 18px;text-align:center;color:var(--muted)}.empty svg{height:36px;width:36px;color:var(--mint);margin-bottom:12px}
-[hidden]{display:none!important}
-@media(max-width:700px){.top{padding:12px 0}nav{gap:3px}nav a{padding:6px}main{padding-top:20px}#desk #overview{padding:14px}#events{gap:12px}#search{width:100%}.tools{width:100%}.rail{gap:12px}footer button{padding:7px 8px}}
-</style>`)
 document.body.innerHTML=`
-<header><div class="top"><div class="brand">${icon('lens')} HAWKEYE <span class="pill ${dev?'dev':''}">${env} · V1.0</span></div>
-<nav><span id="live" role="status">等待连接</span><a href="/manage">${icon('camera')} 设备管理</a>
-${dev?'<button id="login">进入开发环境</button>':'<a href="/manage?tab=me">设置</a><a href="/logout">退出</a>'}</nav></div></header>
 <main id="desk">
-<div class="row"><div><h1>值守工作台</h1><p class="hint">${dev?'本机测试数据 · 回放为模拟检测，外发与自动清理已关闭':'在本机识别人，自动抓拍并按布防时段预警。值守时请保持页面在前台。'}</p></div>
+<div class="row"><div><h1>值守总览</h1><p class="hint">${dev?'本机开发 · 仅使用测试数据，外发与自动清理已关闭':'自动识别人员，按布防时段预警。值守时请保持页面在前台。'}</p></div>
 <div class="tags"><button id="refresh">${icon('refresh')} 刷新</button><button class="main" id="startWatch">${icon('lens')} 自动值守</button></div></div>
 <div id="watch" hidden><div class="row"><label>本机设备 <input id="device" value="WEB-01" maxlength="40" size="12"></label><span id="watchStatus">相机未启动</span><button id="stopWatch">关闭值守区</button></div></div>
 <div id="notice" role="status"></div><div id="overview" aria-live="polite">正在加载全库统计…</div>
 <div class="rail"><h2>抓拍记录</h2><div class="tools"><button id="all" aria-pressed="true">全部抓拍</button><button id="alerts" aria-pressed="false">待处理预警</button><button id="closed" aria-pressed="false">已关闭</button><input id="search" placeholder="文件名、分析、标签" type="search" aria-label="搜索抓拍"></div></div>
 <output id="status" aria-live="polite"></output><section id="events"></section><div role="status" id="feedback"></div></main>`
+shell(dev)
 const list=byId('events'), status=byId('status'), live=byId('live')
-let revision=0,filter='all',stream,timer,searchTimer,frame
+let revision=0,filter='all',stream,timer,searchTimer,frame,fit
 const node=(tag,value,cls='')=>{
   const n=document.createElement(tag)
   n.className=cls
@@ -179,18 +136,26 @@ function mount(){
  if(frame?.contentDocument?.getElementById('start')?.textContent==='停止'){
   device.value=frame.dataset.id;return tell('请先停止值守再更换设备')
  }
+ fit?.disconnect()
  frame?.remove()
  frame=document.createElement('iframe')
  frame.dataset.id=id;frame.title='自动值守';frame.allow='camera'
  frame.src='/camera?id='+encodeURIComponent(id)
  frame.onload=()=>{
+  if(!frame?.isConnected)return
   const doc=frame.contentDocument, state=doc?.getElementById('state')
   if(!state){byId('watchStatus').textContent='请先登录';return}
+  const sheet=doc.querySelector('main')
+  doc.querySelector('header').hidden=true
+  fit=new ResizeObserver(()=>{
+   if(frame?.contentDocument===doc)frame.style.height=Math.ceil(sheet.getBoundingClientRect().height)+2+'px'
+  })
+  fit.observe(sheet)
   const update=()=>{byId('watchStatus').textContent=state.textContent}
   new MutationObserver(update).observe(state,{childList:true,subtree:true})
   update()
-  const count=doc.getElementById('detail')
-  if(count)new MutationObserver(refresh).observe(count,{childList:true,subtree:true})
+  const count=doc.getElementById('notice')
+  if(count)new MutationObserver(()=>{if(count.textContent.startsWith('最近记录'))refresh()}).observe(count,{childList:true,subtree:true})
  }
  watch.append(frame)
 }
@@ -202,7 +167,7 @@ byId('startWatch').onclick=()=>{
  watch.scrollIntoView({block:'start'})
 }
 byId('stopWatch').onclick=()=>{
- frame?.remove();frame=null;watch.hidden=true;refresh()
+ fit?.disconnect();frame?.remove();frame=null;watch.hidden=true;refresh()
 }
 window.addEventListener('pageshow',e=>{if(e.persisted)refresh()})
 await import('./history.mjs')
