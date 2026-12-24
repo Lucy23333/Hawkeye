@@ -61,7 +61,12 @@ INCOMPLETE_ID=$(query "SELECT id FROM events WHERE device_id='INCOMPLETE'")
 query "INSERT INTO events(filename,capture_time,device_id,analysis_status)
  WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<150)
  SELECT CONCAT('task-',n,'.jpg'),UTC_TIMESTAMP(),'RESTART','queued' FROM ids"
+# A preview after the last event must survive both server restarts.
+query "INSERT INTO devices(id,last_seen,enabled) SELECT 'RESTART',MAX(capture_time)+INTERVAL 1 MINUTE,1 FROM events WHERE device_id='RESTART'"
+latest=$(query "SELECT last_seen FROM devices WHERE id='RESTART'")
 python3 -B "$src/tests/recovery.py"
+test "$(query "SELECT last_seen FROM devices WHERE id='RESTART'")" = "$latest"
+echo "Device preview timestamp survived restart"
 test "$(query "SELECT COUNT(*) FROM events WHERE device_id='RESTART' AND analysis_status='done'")" = 150
 test "$(query "SELECT COUNT(*) FROM event_history WHERE kind='analysis' AND state='interrupted'")" = 1
 test "$(query "SELECT COUNT(*) FROM event_tasks WHERE state IN ('processing','queued')")" = 0

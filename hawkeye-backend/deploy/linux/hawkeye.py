@@ -116,6 +116,8 @@ class Instance:
             run(["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false",
                  "-o", target, "./cmd/server"], cwd=source,
                 env=dict(os.environ, CGO_ENABLED="0", GOPROXY="off", GOTOOLCHAIN="local"))
+            # Set the mode in the context so legacy Docker builders can use plain COPY.
+            target.chmod(0o555)
             shutil.copyfile(HERE/"Dockerfile", Path(tmp)/"Dockerfile")
             run([*DOCKER, "build", "--no-cache", "-t", image, tmp])
             print("Built", image, "binary sha256", digest(target))

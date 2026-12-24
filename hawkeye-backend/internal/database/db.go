@@ -36,7 +36,7 @@ func InitDB() {
 	ensureColumn("events", "analysis_attempts", "ALTER TABLE events ADD COLUMN analysis_attempts INT DEFAULT 0")
 	ensureColumn("events", "created_at", "ALTER TABLE events ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
 	ensureColumn("devices", "created_at", "ALTER TABLE devices ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-	mustExec("INSERT INTO devices (id, last_seen, enabled) SELECT device_id, MAX(capture_time), 1 FROM events GROUP BY device_id ON DUPLICATE KEY UPDATE last_seen=VALUES(last_seen)")
+	mustExec("INSERT INTO devices (id, last_seen, enabled) SELECT device_id, MAX(capture_time), 1 FROM events GROUP BY device_id ON DUPLICATE KEY UPDATE last_seen=IF(devices.last_seen IS NULL OR VALUES(last_seen)>devices.last_seen,VALUES(last_seen),devices.last_seen)")
 	fmt.Println(" Database Schema Ready")
 }
 
