@@ -21,3 +21,6 @@ hawkeye-backend/*.pid
 hawkeye-backend/hawkeye-server
 hawkeye-backend/hawkeye-server.*
 hawkeye-backend/uploads/
+
+# Machine-only runtime, credentials and private material
+/local/
