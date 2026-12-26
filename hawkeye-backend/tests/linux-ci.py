@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zlib
 
@@ -18,12 +19,15 @@ sys.path.insert(0, str(SCRIPT.parent))
 from hawkeye import Instance, DOCKER, run, inventory
 
 URL = "http://127.0.0.1:18082"
+LIVE = "ab" * 16
+DELETED = "cd" * 16
+CAPTURED_MS = 1700000000000  # Stable across both runners.
 
 
-def png():
+def png(offset=0):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
-    rows = b"".join(b"\0"+bytes((x*y) % 251 for x in range(64)) for y in range(64))
+    rows = b"".join(b"\0"+bytes((x*y+offset) % 251 for x in range(64)) for y in range(64))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64,64,8,0,0,0,0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
@@ -47,19 +51,37 @@ def session():
     return client, next(c.value for c in cookies if c.name == "csrf")
 
 
-def upload():
+def upload(key=None, people=1):
     boundary = "fixture-hawkeye-10"
     data = b""
-    for k, v in [("device_id","CI10"), ("capture_source","detector"), ("person_count","1")]:
+    fields = [("device_id","CI10"), ("capture_source","detector"), ("person_count",people)]
+    if key:
+        fields.extend([("request_id",key), ("captured_ms",CAPTURED_MS)])
+    for k, v in fields:
         data += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
     data += f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="test.png"\r\n\r\n'.encode()
-    data += png()+f'\r\n--{boundary}--\r\n'.encode()
+    data += png(1 if key else 0)+f'\r\n--{boundary}--\r\n'.encode()
     headers = {"Content-Type": "multipart/form-data; boundary="+boundary,
                "X-Device-Key": credentials()["DEVICE_KEY"], "Accept": "application/json"}
-    with urllib.request.urlopen(urllib.request.Request(URL+"/upload", data=data, headers=headers), timeout=10) as r:
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with client.open(urllib.request.Request(URL+"/upload", data=data, headers=headers), timeout=10) as r:
         result = json.load(r)
     assert result["rule"]["status"] == "alert"
+    if key:
+        assert result["request_id"] == key and result["rule"]["captured_ms"] == CAPTURED_MS
     return result
+
+
+def verify_receipts():
+    ack = upload(LIVE)
+    assert ack["id"] == 2 and ack["duplicate"] is True
+    for key, people, status in [(LIVE, 2, 409), (DELETED, 1, 410)]:
+        try:
+            upload(key, people)
+        except urllib.error.HTTPError as err:
+            assert err.code == status
+        else:
+            raise AssertionError("Conflicting or deleted capture accepted")
 
 
 def verify(count=1):
@@ -72,7 +94,7 @@ def verify(count=1):
     rows = json.loads(read("/api/events"))["events"]
     assert len(rows) == count and rows[-1]["Status"] == "closed"
     for e in rows:
-        assert read("/uploads/"+e["Filename"]) == png()
+        assert read("/uploads/"+e["Filename"]) == png(1 if e["ID"] == 2 else 0)
     log = json.loads(read("/api/events/history?id=1"))["steps"]
     assert [s["State"] for s in log if s["Kind"]=="admin"] == ["closed"]
 
@@ -113,8 +135,8 @@ def export(snapshot):
     # output. No state, credentials, runner paths, or uploaded artifacts.
     files = inventory(snapshot)
     pictures = [name for name in files if name.startswith("uploads/")]
-    assert len(pictures) == 1 and files[pictures[0]] == hashlib.sha256(png()).hexdigest()
-    assert set(files) == {"database.sql","manifest.json",pictures[0]}
+    assert sorted(files[p] for p in pictures) == sorted(hashlib.sha256(png(i)).hexdigest() for i in (0, 1))
+    assert set(files) == {"database.sql","manifest.json",*pictures}
     # The rule JSON legitimately contains the schedule ("always"). Check
     # actual secrets, including individual DB passwords, across all files.
     app_env = credentials()
@@ -163,12 +185,44 @@ def origin(tmp, app):
     crash(app)
     cli("status")
     cli("logs")
+    live = upload(LIVE)
+    assert live["id"] == 2 and live["duplicate"] is False
+    gone = upload(DELETED)
+    assert gone["id"] == 3
+    client, csrf = session()
+    req = urllib.request.Request(URL+"/delete?id=3&filename="+gone["filename"], data=b"",
+                                 headers={"X-CSRF-Token":csrf})
+    assert json.load(client.open(req, timeout=5))["deleted"] == 3
+    verify_receipts()
     cli("backup",tmp/"snapshot")
     cli("backup",tmp/"snapshot",reject=True)
-    verify()
+    verify(2)
     meta = json.loads((tmp/"snapshot"/"manifest.json").read_text())
-    assert meta["counts"]["capture_receipts"] == 0
+    assert meta["counts"]["capture_receipts"] == 2
     export(tmp/"snapshot")
+
+
+def reject_incomplete(tmp):
+    # Invalid inputs must not allocate the target volume or consume fresh state.
+    bad = tmp/"invalid"
+    bad.mkdir()
+    sql = bad/"database.sql"
+    sql.write_bytes(b"-- fixture\n")
+    counts = dict.fromkeys(("devices", "events", "event_history", "event_tasks"), 0)
+    def reject(value):
+        meta = {"format":1, "release":"current", "counts":value,
+                "sha256":{"database.sql":hashlib.sha256(sql.read_bytes()).hexdigest()}}
+        (bad/"manifest.json").write_text(json.dumps(meta))
+        cli("restore",bad,reject=True)
+        assert Instance(state).info["phase"] == "new"
+    reject(counts)  # Missing empty uploads directory.
+    (bad/"uploads").mkdir()
+    for value in (list(counts), dict(counts, events=False), dict(counts, events=-1),
+                  dict(counts, mobile_devices=0), dict(counts, access_accounts=0), dict(counts, unknown=0)):
+        reject(value)
+    sql.write_bytes(b"")
+    reject(counts)
+    print("PASS incomplete snapshots rejected before import")
 
 
 def destination(tmp, app):
@@ -180,6 +234,7 @@ def destination(tmp, app):
         assert name in ("database.sql","manifest.json") or re.fullmatch(r"uploads/[0-9.-]+_[0-9a-f]+_evidence\.jpg",name)
         (package/name).write_bytes(base64.b64decode(value,validate=True))
     cli("build","current")
+    reject_incomplete(tmp)
     sql = package/"database.sql"
     original = sql.read_bytes()
     sql.write_bytes(original+b"\n")
@@ -188,13 +243,16 @@ def destination(tmp, app):
     sql.write_bytes(original)
     cli("restore",package)
     cli("start","current")
-    verify()
+    verify_receipts()
+    verify(2)
     cli("restore",package,reject=True)
     uploaded = upload()
-    assert uploaded["id"] > 1
+    assert uploaded["id"] > 3
     cli("stop")
     cli("start")
-    verify(2)
+    verify_receipts()
+    verify(3)
+    print("PASS restored receipt, conflict and deletion marker survived restart")
     cli("status")
     print("PASS separate runner restore, tamper rejection, nonempty refusal, new alert and restart")
 

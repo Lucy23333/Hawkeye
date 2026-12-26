@@ -252,7 +252,15 @@ class Instance:
               "Unexpected snapshot content")
         del files["manifest.json"]
         meta = json.loads((snap/"manifest.json").read_text())
-        check(meta.get("format") == 1 and files == meta["sha256"], "Snapshot integrity check failed")
+        check(isinstance(meta, dict) and type(meta.get("format")) is int and
+              meta["format"] == 1 and files == meta.get("sha256"), "Snapshot integrity check failed")
+        # Empty directories are absent from the hash inventory. Check the
+        # complete layout before consuming a fresh restore target.
+        check((snap/"uploads").is_dir() and (snap/"database.sql").stat().st_size > 0,
+              "Missing uploads directory or empty database dump")
+        check(isinstance(meta.get("counts"), dict) and
+              all(type(n) is int and n >= 0 for n in meta["counts"].values()),
+              "Invalid snapshot row counts")
         valid_tag(meta["release"])
         snapshot_tables(meta["counts"])
         # Never start the app on an incomplete import, even after a power loss.
