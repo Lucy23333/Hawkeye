@@ -18,9 +18,10 @@ export ADMIN_USER=testadmin
 ADMIN_PASS=$(openssl rand -hex 24)
 DEVICE_KEY=$(openssl rand -hex 24)
 dbpass=$(openssl rand -hex 24)
+rootpass=$(openssl rand -hex 24)
 export ADMIN_PASS DEVICE_KEY
 db=$(docker run -d -p 127.0.0.1::3306 -e MYSQL_DATABASE=stage_ci -e MYSQL_USER=stage \
-  -e "MYSQL_PASSWORD=$dbpass" -e MYSQL_RANDOM_ROOT_PASSWORD=yes mysql:8.4)
+  -e "MYSQL_PASSWORD=$dbpass" -e "MYSQL_ROOT_PASSWORD=$rootpass" mysql:8.4)
 port=$(docker port "$db" 3306/tcp | head -1)
 export HAWKEYE_DSN="stage:$dbpass@tcp($port)/stage_ci?parseTime=true&loc=UTC"
 query() {
@@ -36,6 +37,10 @@ SPKI=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform D
 export SPKI
 for i in {1..75}; do if query 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep 1; done
 query 'SELECT 1' >/dev/null
+docker exec -e "MYSQL_PWD=$rootpass" "$db" mysql -uroot -e \
+  "CREATE DATABASE hk_test_delivery; GRANT ALL ON hk_test_delivery.* TO 'stage'@'%'"
+(cd "$src"; HAWKEYE_TEST_DSN="stage:$dbpass@tcp($port)/hk_test_delivery?parseTime=true&loc=UTC" \
+  go test -mod=vendor -count=1 -race ./internal/handlers -run '^TestCaptureDelivery$')
 export HAWKEYE_ADDR=127.0.0.1:18081 HAWKEYE_MOBILE_ADDR=127.0.0.1:18443
 export HAWKEYE_MOBILE_CERT=cert.pem HAWKEYE_MOBILE_KEY=key.pem
 export HAWKEYE_AI_MODE=off HAWKEYE_ARMED_HOURS=always DING_WEBHOOK=""
@@ -77,3 +82,11 @@ test "$(query "SELECT COUNT(*) FROM event_history WHERE kind='analysis' AND stat
 test "$(query "SELECT COUNT(*) FROM event_tasks WHERE state IN ('processing','queued')")" = 0
 test "$(query "SELECT COUNT(*) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND status='open'")" = 3
 echo "Database reconciliation PASS"
+
+# Run mutable queue and authorization fixtures after all fixed-count assertions.
+export HAWKEYE_ACCESS_CONTROL=1
+./hawkeye >server.log 2>&1 &
+server=$!
+curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+node "$src/tests/browser-queue.cjs"
+python3 -B "$src/tests/access.py"

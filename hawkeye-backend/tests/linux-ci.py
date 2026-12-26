@@ -166,6 +166,8 @@ def origin(tmp, app):
     cli("backup",tmp/"snapshot")
     cli("backup",tmp/"snapshot",reject=True)
     verify()
+    meta = json.loads((tmp/"snapshot"/"manifest.json").read_text())
+    assert meta["counts"]["capture_receipts"] == 0
     export(tmp/"snapshot")
 
 

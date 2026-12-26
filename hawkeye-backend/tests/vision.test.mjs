@@ -111,3 +111,57 @@ test('24 simulated hours: one event per visit, no accumulation while occupied',(
     assert.equal(events,1440)
   }
 })
+
+import {queueName, receiptAction, nextAttempt, admission, capacity, selectPending} from '../web/vision/outbox.mjs'
+import {cameraMode} from '../web/vision/health.mjs'
+
+test('queue keys isolate accounts and devices while reusing existing phone data',()=>{
+  assert.notEqual(queueName('a','b-c'),queueName('a-b','c'))
+  assert.notEqual(queueName('a','cam'),queueName('b','cam'))
+  assert.notEqual(queueName('a','cam'),queueName('a','CAM'))
+  assert.equal(queueName(null,'MOB-A'),'hawkeye-MOB-A')
+  assert.throws(()=>queueName('', 'web'))
+})
+
+test('only a verified receipt acknowledges an ordinary capture',()=>{
+  const ack={id:7,request_id:'abc',rule:{status:'alert'}}
+  const check=(status,body)=>receiptAction(status,body,'abc',false)
+  assert.equal(check(200,ack),'saved')
+  assert.equal(check(200,{...ack,duplicate:true}),'saved')
+  assert.equal(check(200,{...ack,id:0}),'hold')
+  assert.equal(check(200,{...ack,request_id:'def'}),'hold')
+  assert.equal(check(200,{id:7,rule:ack.rule}),'hold')
+  assert.equal(receiptAction(200,{id:7,rule:ack.rule},'abc',true),'saved')
+  for(const code of [401,403])assert.equal(check(code),'pause')
+  for(const code of [400,409,410,413,415])assert.equal(check(code),'hold')
+  for(const code of [0,408,429,500,503])assert.equal(check(code),'retry')
+})
+
+test('held, expired or backing off captures do not block the following record',()=>{
+  const now=capacity.ttl+1
+  const items=[{key:'a',captured:1},{key:'b',blocked:'409',captured:now},
+    {key:'c',next:now+1000,captured:now},{key:'d',captured:now}]
+  assert.equal(selectPending(items,now).ready.key,'d')
+  assert.equal(selectPending([{captured:now,next:now-1},...items],now).ready.key,'d')
+  assert.equal(selectPending(items.slice(0,3),now).wait,1000)
+  assert.equal(selectPending(items.slice(0,3),now).held,2)
+  assert.ok(nextAttempt(100,0)>=1000 && nextAttempt(100,0)<=60000)
+  assert.ok(nextAttempt(0,60)>=60000)
+})
+
+test('admission rejects full queue, byte cap and storage reserve before enqueue',()=>{
+  assert.equal(admission(0,0,100),null)
+  assert.match(admission(capacity.count,0,100),/已满/)
+  assert.match(admission(2,capacity.bytes,100),/已满/)
+  assert.match(admission(0,0,100,capacity.reserve),/不足/)
+})
+
+test('camera health distinguishes stalled frames, inference failure and idle',()=>{
+  const run={lastResult:9000}
+  assert.equal(cameraMode(null,false,true,true,9000,10000),'idle')
+  assert.equal(cameraMode(run,false,true,true,9000,10000),'active')
+  assert.equal(cameraMode(run,true,true,true,9000,10000),'paused')
+  assert.equal(cameraMode(run,false,true,true,1000,10000),'stalled')
+  assert.equal(cameraMode(run,false,false,true,9000,10000),'manual')
+  assert.equal(cameraMode({...run,failed:true},false,true,true,9000,10000),'degraded')
+})

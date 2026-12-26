@@ -1,3 +1,5 @@
+import {outbox} from './outbox.mjs'
+import {cameraMode} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
 
 const el = id => document.getElementById(id)
@@ -69,51 +71,115 @@ zone.onchange = ()=>{
 for (const input of edges) input.oninput = ()=>{zone.value='custom';showZone()}
 dwell.onchange = ()=>describe()
 
-let current
-let queue
-const mobileHeaders = {'X-Hawkeye-Mobile':'1', Accept:'application/json'}
+let current,queue,disconnected=false
+const csrf=()=>document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
+const pinned=csrf()
+// Never borrow a newly logged-in user's CSRF token for old-tab captures.
+const headers=mobile?{'X-Hawkeye-Mobile':'1',Accept:'application/json'}:
+  {'X-CSRF-Token':pinned||'',Accept:'application/json'}
 function denied(){
   stop()
   start.disabled=true
-  tell('授权已失效，请返回手机配对页。',true)
+  tell(mobile?'授权失效，请返回手机配对页。':'会话或设备授权失效，请用原账号登录并重新打开本设备。',true)
 }
-if(mobile){
-  el('back').href='/'
-  el('back').textContent='配对状态'
-  const {outbox}=await import('./outbox.mjs')
-  queue=outbox(id,async item=>{
-    const form=makeForm(item)
-    form.append('request_id',item.key)
-    form.append('captured_ms',String(item.captured))
-    const controller = new AbortController()
-    const timer = setTimeout(()=>controller.abort(),12000)
-    try {
-      return await fetch('/upload',{method:'POST',headers:mobileHeaders,body:form,signal:controller.signal})
-    }finally{clearTimeout(timer)}
-  },(result,kind)=>saved(current,result,kind==='manual'),denied)
-  let previous=-1, changed=0, sending=false
+function report(message,count,held=0){
+  el('sync').textContent=message
+  el('discard').hidden=!count
+  el('clearHeld').hidden=!held
+}
+async function send(item){
+  if(!mobile&&csrf()!==pinned)return {status:401}
+  const form=makeForm(item)
+  form.append('request_id',item.key)
+  form.append('captured_ms',String(item.captured))
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),12000)
+  try{
+    const response=await fetch('/upload',{method:'POST',headers,body:form,signal:controller.signal})
+    const result={status:response.status,redirected:response.redirected,
+      retryAfter:Number(response.headers.get('Retry-After'))}
+    if(response.ok&&!response.redirected){
+      try{result.ack=await response.json()}
+      catch(err){
+        // Unreadable successful replies need review. Network loss still retries.
+        if(!(err instanceof SyntaxError))throw err
+      }
+    }
+    return result
+  }finally{clearTimeout(timer)}
+}
+async function initialize(){
+  let account=null
+  if(mobile){
+    el('back').href='/'
+    el('back').textContent='配对状态'
+  }else{
+    if(!pinned)return denied()
+    const r=await fetch('/api/session',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+    if(r.redirected||r.status===401||r.status===403)return denied()
+    if(!r.ok)throw Error()
+    const session=await r.json()
+    if(csrf()!==pinned||!session.account||session.role!=='admin')return denied()
+    if(session.receipts===false){
+      el('persistence').hidden=true
+      report('兼容模式，抓拍仅在线提交。已有待传照片需恢复回执功能后再补传。',0)
+      start.disabled=false
+      return
+    }
+    account=session.account
+  }
+  queue=await outbox({account,id,send,report,denied,
+    onSaved:(result,kind,runID)=>saved(current?.id===runID?current:null,result,kind==='manual')})
+  for(const key of ['discard','clearHeld']){
+    el(key).onclick=async()=>{
+      const held=key==='clearHeld'
+      if(!confirm('清除本设备'+(held?'需人工处理的':'全部待传')+'照片？操作不可撤销，正在发送的照片仍可能送达。'))return
+      try{await queue.discard(held)}
+      catch{tell('清除失败，请检查本机存储。',true)}
+    }
+  }
+  start.disabled=false
+  monitor()
+}
+
+function monitor(){
+  let previous=-1,changed=0,sending=false,lastBeat=0,started=false
+  const label=el('heartbeat')
   async function beat(){
     if(sending||start.disabled)return
-    const now=performance.now()
-    if(video.currentTime!==previous){changed=now;previous=video.currentTime}
-    let mode='idle'
-    if(current){
-      if(document.hidden)mode='paused'
-      else if(!readable() || now-changed>10000)mode='stalled'
-      else if(!auto.checked)mode='manual'
-      else if(current.failed)mode='degraded'
-      else mode=now-current.lastResult<8000?'active':'stalled'
-    }
-    const controller=new AbortController()
-    const timer=setTimeout(()=>controller.abort(),7000)
+    if(!mobile&&csrf()!==pinned)return queue.pause()
+    const {count,oldest}=queue.stats
+    // Opening a camera configuration page must not register a phantom device.
+    if(!mobile&&!current&&!started&&!count&&!disconnected)return
+    started=Boolean(current)
+    const mode=disconnected?'stalled':cameraMode(current,document.hidden,auto.checked,readable(),changed,Date.now())
+    const body={device_id:id,state:mode,last_frame_ms:changed,last_inference_ms:current?.lastResult||0,
+      queue_length:count,oldest_ms:oldest}
+    const extra=mobile?{'X-Camera-State':mode,'X-Last-Frame-Ms':String(changed),
+      'X-Last-Inference-Ms':String(body.last_inference_ms),'X-Queue-Length':String(count),'X-Oldest-Ms':String(oldest)}:
+      {'Content-Type':'application/json'}
     sending=true
     try{
-      const r=await fetch('/beat',{method:'POST',headers:{...mobileHeaders,'X-Camera-State':mode},signal:controller.signal})
-      if(r.status===401||r.status===403)denied()
-    }catch{}finally{sending=false;clearTimeout(timer)}
+      const r=await fetch(mobile?'/beat':'/api/heartbeat',{method:'POST',headers:{...headers,...extra},
+        body:mobile?undefined:JSON.stringify(body),signal:AbortSignal.timeout(7000)})
+      if(r.redirected||r.status===401||r.status===403)return queue.pause()
+      if(!r.ok)throw Error()
+      lastBeat=Date.now()
+      label.textContent='最近心跳 '+new Date(lastBeat).toLocaleTimeString()
+    }catch{
+      label.textContent='心跳未确认，请检查现场服务与网络'+(lastBeat?'，上次成功 '+new Date(lastBeat).toLocaleTimeString():'')
+    }finally{sending=false}
   }
+  setInterval(()=>{
+    if(!current){previous=-1;changed=0}
+    else if(!document.hidden&&readable()&&previous!==video.currentTime){
+      previous=video.currentTime
+      changed=Date.now()
+    }
+  },500)
   setInterval(beat,10000)
   document.addEventListener('visibilitychange',beat)
+  window.addEventListener('online',beat)
   beat()
 }
 function tell(message, warn=false) {
@@ -154,21 +220,20 @@ async function upload(run, image, kind, count) {
   const live = kind === 'stream'
   const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
   if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
-  const item={kind,count,blob,captured}
-  if (mobile && !live) {
-    await queue(item)
+  const item={kind,count,blob,captured,runID:run.id}
+  if (queue && !live) {
+    await queue.enqueue(item)
     return
   }
   const form=makeForm(item)
-  const csrf = document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
-  if (!mobile && !csrf) throw Error('请重新登录')
+  if (!mobile && csrf()!==pinned) throw Error('请重新登录')
   const controller = new AbortController()
   const timeout = setTimeout(()=>controller.abort(),live?4500:10000)
   run.requests.add(controller)
   try {
     const response = await fetch(live?'/api/preview':'/upload',{
       method:'POST',body:form,signal:controller.signal,
-      headers:mobile ? mobileHeaders : {'X-CSRF-Token':csrf,Accept:'application/json'}
+      headers
     })
     if (response.status === 401 || response.status === 403) throw Error('请检查登录状态和设备权限')
     if (response.status === 429) throw Error('达到上传限额，请稍后再试')
@@ -183,7 +248,7 @@ async function upload(run, image, kind, count) {
 function saved(run,result,manual){
     if (run && !manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
     const alert = result.rule.status === 'alert'
-    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason,alert)
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
 }
 
 async function capture(run, image, count) {
@@ -302,7 +367,7 @@ async function watch(run) {
         draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
       }
       const trigger = run.presence.observe(count,lastFrame)
-      run.lastResult=performance.now()
+      run.lastResult=Date.now()
       state.textContent = '本机识别中'
       timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       const p = run.presence
@@ -353,7 +418,8 @@ start.onclick = async () => {
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
   const bounds = readZone()
   if (bounds === false) return tell('预警范围无效，请检查四个边界。',true)
-  const run = current = {saved:0,requests:new Set(),zone:bounds,revision:0,
+  disconnected=false
+  const run = current = {id:Date.now(),saved:0,lastResult:0,requests:new Set(),zone:bounds,revision:0,
     presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
   lockRules(true)
   start.classList.add('on')
@@ -366,7 +432,7 @@ start.onclick = async () => {
     if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
     run.stream = stream
     stream.getVideoTracks()[0].onended = ()=>{
-      if (current === run) {stop();tell('摄像头已断开，请重新启动。',true)}
+      if (current === run) {stop();disconnected=true;state.textContent='画面中断';tell('摄像头已断开，请重新启动。',true)}
     }
     video.srcObject = stream
     await video.play()
@@ -415,3 +481,9 @@ document.addEventListener('visibilitychange',()=>{
   }
 })
 window.addEventListener('pagehide',stop)
+
+start.disabled=true
+initialize().catch(()=>{
+  report('待传队列不可用，请检查登录、网络和浏览器存储权限，然后刷新。',0)
+  tell('尚未开启采集，未确认本机可保存照片。',true)
+})

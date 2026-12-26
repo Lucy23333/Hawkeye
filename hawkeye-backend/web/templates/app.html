@@ -52,7 +52,7 @@
             <div class="holo-card menu">
                 <button onclick="openProfileEdit()">账号与密码<span>›</span></button>
                 <button onclick="openSettings()">系统设置<span>›</span></button>
-                <a href="/logout">退出登录<span>→</span></a>
+                <button type="button" id="logout">退出登录<span>→</span></button>
             </div>
         </section>
     </main>
@@ -99,7 +99,7 @@
         const avatar={{.Avatar}}
         if(avatar)document.getElementById('user-avatar').src='/uploads/avatars/'+encodeURIComponent(avatar)
         if(remote){
-            document.querySelectorAll('.menu button').forEach(btn=>btn.hidden=true)
+            document.querySelectorAll('.menu button:not(#logout)').forEach(btn=>btn.hidden=true)
             document.querySelector('.avatar').disabled=true
             document.getElementById('account-hint').textContent='远程访问 · 编辑账号和系统设置请使用本机入口'
         }
@@ -210,6 +210,7 @@
             return card
         }
 
+        let deviceHealth, captureTime
         function refreshCard(card,dev) {
             const tag = card.querySelector('.live-tag')
             const img = card.querySelector('img')
@@ -217,7 +218,7 @@
             tag.textContent = !dev.enabled ? '已停用' : dev.preview_live ? '预览在线' : relay ? '视频源离线' : '暂无共享画面'
             tag.style.background = !dev.enabled ? '#475569' : dev.preview_live ? '#047857' : relay ? '#b42332' : '#475569'
             tag.style.boxShadow = 'none'
-            card.querySelector('.device-meta').textContent = '最近联系 ' + (dev.last_active || '未知')
+            card.querySelector('.device-meta').textContent = deviceHealth(dev.health) || '最近联系 ' + (dev.last_active || '未知')
             if (!dev.preview_live) {
                 img.hidden = true
                 img.removeAttribute('src')
@@ -296,6 +297,7 @@
                             <strong>${escapeHTML(e.DeviceID || '')}</strong>
                             <small>#${Number(e.ID)} · ${escapeHTML(e.CaptureTime || '')} · ${e.Status==='closed'?'已关闭':'未关闭'}</small>
                             <div>${escapeHTML(e.Rule?.reason || '历史记录')} · ${escapeHTML(e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中'))}</div>
+                            ${e.Rule?.captured_ms?'<small>'+escapeHTML(captureTime(e.Rule))+'</small>':''}
                             ${e.Tags?'<small>'+escapeHTML(e.Tags)+'</small>':''}
                             <button class="he-link" data-history="${Number(e.ID)}">时间线</button>
                             ${!development && !remote && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">重新分析</button>` : ''}
@@ -391,7 +393,11 @@
     function initAlertSystem() {
         const live=document.getElementById('live')
         const stream=new EventSource('/api/events/subscribe')
-        stream.onopen=()=>{live.textContent='预警已连接';live.className='online'}
+        stream.onopen=()=>{
+            live.textContent='预警已连接';live.className='online'
+            if(document.getElementById('view-dash').classList.contains('active'))fetchEvents()
+            document.dispatchEvent(new Event('hawkeye:refresh'))
+        }
         stream.onerror=()=>{live.textContent=stream.readyState===2?'请重新登录':'预警重连中';live.className=''}
         stream.onmessage=event=>{
             const data=JSON.parse(event.data)
@@ -403,7 +409,11 @@
     }
     </script>
     <script type="module">
-        import {shell} from '/vision/shell.mjs'
+        import {shell,signOut} from '/vision/shell.mjs'
+        import * as health from '/vision/health.mjs'
+        deviceHealth=health.deviceHealth
+        captureTime=health.captureTime
+        document.getElementById('logout').onclick=signOut
         import '/vision/history.mjs'
         shell(development,switchTab)
         initAlertSystem()

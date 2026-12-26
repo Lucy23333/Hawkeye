@@ -56,7 +56,7 @@ func MobileServer(admin string) (*http.Server, error) {
 	m := mobileService{addr, newRateLimiter(10, time.Minute)}
 	mobileEnabled = true
 	http.HandleFunc("/pairing", AuthMiddleware(m.manage))
-	return &http.Server{Addr: addr, Handler: m, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}, nil
+	return &http.Server{Addr: addr, Handler: AuditHTTP(m), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}, nil
 }
 
 func checkBind(admin, addr string) error {
@@ -256,6 +256,8 @@ func (m mobileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mobileFail(w)
 		return
 	}
+	actor(r, "mobile", id)
+	resource(r, "device", id)
 	if r.Method == "GET" {
 		switch {
 		case r.URL.Path == "/identity":
@@ -286,6 +288,7 @@ func (m mobileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			mobileFail(w)
 			return
 		}
+		mobileBeat(r, id, state)
 		w.WriteHeader(204)
 	case "/upload", "/api/preview":
 		upload(w, r, false, id)
@@ -325,17 +328,6 @@ func (v mobileReceipt) reserve(w http.ResponseWriter, tx *sql.Tx, id string) boo
 	if !linked.Valid {
 		return true
 	}
-	var detail []byte
-	var name string
-	err = tx.QueryRow("SELECT filename,rule_detail FROM events WHERE id=? AND device_id=?", linked.Int64, id).Scan(&name, &detail)
-	if err == sql.ErrNoRows {
-		http.Error(w, "Record removed", 410)
-		return false
-	}
-	if err != nil {
-		mobileFail(w)
-		return false
-	}
-	reply(w, map[string]any{"id": linked.Int64, "filename": name, "rule": json.RawMessage(detail), "duplicate": true})
+	v.confirm(w, tx, id, linked.Int64)
 	return false
 }

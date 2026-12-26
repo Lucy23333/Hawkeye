@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"embed"
 	"encoding/hex"
@@ -16,7 +15,7 @@ import (
 	"hawkeye/internal/stream"
 	"html/template"
 	"io"
-	"io/ioutil"
+
 	"log"
 	"net"
 	"net/http"
@@ -26,11 +25,6 @@ import (
 	"sync"
 	"time"
 )
-
-type sessionInfo struct {
-	CSRF    string
-	Expires time.Time
-}
 
 const (
 	sessionCookieName = "session"
@@ -82,41 +76,83 @@ func SplashHandler(w http.ResponseWriter, r *http.Request) {
 	renderTemplate(w, "splash.html", nil)
 }
 
+var loginLimiter = newRateLimiter(12, time.Minute)
+
 func LoginHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Method == "GET" {
 		renderTemplate(w, "login.html", nil)
 		return
 	}
-	var c struct {
-		Username string
-		Password string
+	if r.Method != "POST" {
+		http.Error(w, "POST required", 405)
+		return
 	}
-	json.NewDecoder(r.Body).Decode(&c)
-	config.ConfigMu.RLock()
-	u := config.AppConfig.AdminUser
-	p := config.AppConfig.AdminPass
-	config.ConfigMu.RUnlock()
-	if c.Username == u && security.VerifyPassword(p, c.Password) {
-		sessionToken := newToken(32)
-		csrfToken := newToken(16)
-		sessionMu.Lock()
-		sessions[sessionToken] = sessionInfo{CSRF: csrfToken, Expires: time.Now().Add(sessionTTL)}
-		sessionMu.Unlock()
-		setSessionCookies(w, r, sessionToken, csrfToken)
-		fmt.Fprint(w, "OK")
-	} else {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	ip := getClientIP(r)
+	if !loginLimiter.Allow(ip) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "Too many attempts", 429)
+		return
+	}
+	var c struct{ Username, Password string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&c) != nil || c.Username == "" || c.Password == "" {
+		http.Error(w, "Invalid login", 400)
+		return
+	}
+	s, err := loginIdentity(r.Context(), c.Username, c.Password)
+	if err == sql.ErrNoRows {
 		http.Error(w, "Fail", 401)
+		return
 	}
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	loginLimiter.mu.Lock()
+	delete(loginLimiter.items, ip)
+	loginLimiter.mu.Unlock()
+	actor(r, s.role(), s.Username)
+	token := security.NewToken(32)
+	s.CSRF = security.NewToken(16)
+	if token == "" || s.CSRF == "" {
+		mobileFail(w)
+		return
+	}
+	now := time.Now()
+	s.Expires = now.Add(sessionTTL)
+	sessionMu.Lock()
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		delete(sessions, c.Value)
+	}
+	for key, v := range sessions {
+		if !now.Before(v.Expires) {
+			delete(sessions, key)
+		}
+	}
+	sessions[token] = s
+	sessionMu.Unlock()
+	setSessionCookies(w, r, token, s.CSRF)
+	fmt.Fprint(w, "OK")
 }
 
 func LogoutHandler(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookieName); err == nil {
-		sessionMu.Lock()
-		delete(sessions, c.Value)
-		sessionMu.Unlock()
+	if r.Method != "POST" {
+		http.Error(w, "POST required", 405)
+		return
 	}
+	if !requireCSRF(w, r) {
+		return
+	}
+	c, _ := r.Cookie(sessionCookieName)
+	sessionMu.Lock()
+	delete(sessions, c.Value)
+	sessionMu.Unlock()
 	clearSessionCookies(w, r)
-	http.Redirect(w, r, "/login", 302)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func AppHandler(w http.ResponseWriter, r *http.Request) {
@@ -148,9 +184,18 @@ func CameraHandler(w http.ResponseWriter, r *http.Request) {
 
 func AuthMiddleware(n http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, ok := getSession(r)
+		w.Header().Set("Cache-Control", "private, no-store")
+		s, ok := getSession(r)
 		if !ok {
+			if r.URL.Path == "/api/session" {
+				http.Error(w, "Unauthorized", 401)
+				return
+			}
 			http.Redirect(w, r, "/login", 302)
+			return
+		}
+		if !s.permits(r.URL.Path) {
+			http.Error(w, "Forbidden", 403)
 			return
 		}
 		n(w, r)
@@ -160,7 +205,13 @@ func AuthMiddleware(n http.HandlerFunc) http.HandlerFunc {
 //API Handlers
 
 func StreamHandler(w http.ResponseWriter, r *http.Request) {
-	if _, ok := getSession(r); !ok && !requireDeviceKey(w, r) {
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
+	}
+	if !s.permits("/api/stream") {
+		http.Error(w, "Forbidden", 403)
 		return
 	}
 	devID := r.URL.Query().Get("device_id")
@@ -170,6 +221,10 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if devID == "" {
 		devID = "CAM-01"
+	}
+	if !s.allowsDevice(devID) {
+		http.Error(w, "Forbidden", 403)
+		return
 	}
 	// A dashboard thumbnail waits only for a new preview, never for evidence.
 	// Release the browser connection even when the source disappears.
@@ -186,6 +241,10 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		case <-timer.C:
 			w.WriteHeader(http.StatusNoContent)
 		case data := <-ch:
+			if _, ok := getSession(r); !ok {
+				http.Error(w, "Unauthorized", 401)
+				return
+			}
 			w.Header().Set("Content-Type", http.DetectContentType(data))
 			w.Write(data)
 		}
@@ -199,7 +258,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	controller := http.NewResponseController(w)
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
-	_, sessionBound := getSession(r)
+
 	for {
 		if err := controller.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil {
 			return
@@ -208,11 +267,11 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-tick.C:
-			if _, valid := getSession(r); sessionBound && !valid {
+			if _, valid := getSession(r); !valid {
 				return
 			}
 		case imgData, ok := <-ch:
-			if _, valid := getSession(r); sessionBound && !valid {
+			if _, valid := getSession(r); !valid {
 				return
 			}
 			if !ok {
@@ -232,11 +291,24 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func AlertSubscribeHandler(w http.ResponseWriter, r *http.Request) {
-	if _, ok := getSession(r); ok {
-		stream.AlertBroker.ServeChecked(w, r, func() bool { _, valid := getSession(r); return valid })
-	} else if requireDeviceKey(w, r) {
-		stream.AlertBroker.ServeHTTP(w, r)
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
 	}
+	if !s.permits("/api/events/subscribe") {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	stream.AlertBroker.ServeFiltered(w, r, func() bool { _, ok := getSession(r); return ok }, func(msg string) bool {
+		if s.role() == "admin" {
+			return true
+		}
+		var payload struct {
+			Device string `json:"device_id"`
+		}
+		return json.Unmarshal([]byte(msg), &payload) == nil && s.allowsDevice(payload.Device)
+	})
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
@@ -254,14 +326,16 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	if bound != "" {
-		// Only the restricted TLS listener supplies an authenticated device ID.
-	} else if r.Header.Get("X-Device-Key") != "" {
-		if !requireDeviceKey(w, r) {
+	var principal uploadPrincipal
+	if bound == "" {
+		var ok bool
+		principal, ok = authorizeCapture(w, r)
+		if !ok {
 			return
 		}
-	} else if !requireCSRF(w, r) {
-		return
+	} else {
+		actor(r, "mobile", bound)
+		resource(r, "device", bound)
 	}
 	preview := r.URL.Path == "/api/preview"
 	limiter := uploadLimiter
@@ -269,6 +343,9 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		limiter = previewLimiter
 	}
 	identity := getClientIP(r)
+	if principal.ID != "" {
+		identity = "device:" + principal.ID
+	}
 	if bound != "" {
 		identity = bound
 	}
@@ -292,12 +369,12 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		return
 	}
 	defer file.Close()
-	imgData, err := ioutil.ReadAll(io.LimitReader(file, 10<<20))
+	imgData, err := io.ReadAll(io.LimitReader(file, 10<<20))
 	if err != nil {
 		http.Error(w, "Read image failed", 400)
 		return
 	}
-	if !isSupportedImage(imgData) {
+	if imageFormat(imgData) == "" {
 		http.Error(w, "Unsupported image", 415)
 		return
 	}
@@ -309,7 +386,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		http.Error(w, "Invalid device_id", 400)
 		return
 	}
-	if (bound != "" && deviceID != bound) || (bound == "" && strings.HasPrefix(strings.ToUpper(deviceID), "MOB-")) {
+	if (bound != "" && deviceID != bound) || (bound == "" && !principal.allows(deviceID)) {
 		http.Error(w, "Device binding required", 403)
 		return
 	}
@@ -325,9 +402,21 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 
 	now := time.Now().In(models.CstZone)
 	var request mobileReceipt
-	if bound != "" && !preview {
-		if mode == "stream" {
-			http.Error(w, "Use preview route", 400)
+	_, hasID := r.Form["request_id"]
+	_, hasTime := r.Form["captured_ms"]
+	numbered := hasID || hasTime
+	if mode == "stream" && (bound != "" || numbered) {
+		http.Error(w, "Use preview route", 400)
+		return
+	}
+	reliable := !preview && numbered && CaptureEnabled()
+	if !preview && (bound != "" || numbered) {
+		if bound == "" && !reliable {
+			http.Error(w, "Receipts disabled", 503)
+			return
+		}
+		if len(r.Form["request_id"]) != 1 || len(r.Form["captured_ms"]) != 1 {
+			http.Error(w, "Expected one id and time", 400)
 			return
 		}
 		request, err = receipt(r, now)
@@ -353,28 +442,17 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		}
 		decision.Simulation = m
 	}
-	var enabled int
-	if err := database.DB.QueryRow("SELECT enabled FROM devices WHERE id=?", deviceID).Scan(&enabled); err != nil && err != sql.ErrNoRows {
-		mobileFail(w)
-		return
-	} else if err == nil && enabled == 0 {
-		http.Error(w, "Device disabled", 403)
+	if !touchDevice(w, r, deviceID, now) {
 		return
 	}
-
-	if _, err := database.DB.Exec("INSERT INTO devices (id, last_seen, enabled) VALUES (?,?,1) ON DUPLICATE KEY UPDATE last_seen=VALUES(last_seen)", deviceID, now); err != nil {
-		http.Error(w, "Device update failed", 500)
-		log.Println("device upsert failed:", err)
-		return
-	}
-
-	// 1. 广播流
-	stream.BroadcastFrame(deviceID, imgData)
-
-	// 2. 纯流模式，不保存
 	if preview || mode == "stream" {
+		stream.BroadcastFrame(deviceID, imgData)
 		stream.BroadcastPreview(deviceID, imgData)
 		return
+	}
+	captureTimes(&decision, request.captured, now)
+	if !numbered {
+		legacyUploads.Add(1)
 	}
 
 	// An acknowledged capture, its receipt, tasks and history commit together.
@@ -384,16 +462,32 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		return
 	}
 	defer tx.Rollback()
+	if reliable && !request.reserveCapture(w, tx, deviceID, payloadHash(r, imgData, request.captured, tags), now.UnixMilli()) {
+		return
+	}
+	// Keep the old phone ledger usable by both old and upgraded servers.
 	if bound != "" && !request.reserve(w, tx, bound) {
 		return
 	}
-	// 3. 抓拍模式：保存到硬盘和数据库
-	n := fmt.Sprintf("%s_%s_evidence.jpg", now.Format("20060102-150405.000000000"), security.NewToken(4))
-	if err := storage.SaveImage(n, imgData); err != nil {
-		http.Error(w, "Write image failed", 500)
-		log.Println("image write failed:", err)
+	if status, _ := storageStatus(); status == "low" || status == "unavailable" {
+		http.Error(w, "Evidence storage unavailable", 507)
 		return
 	}
+	n := fmt.Sprintf("%s_%s_evidence.jpg", now.Format("20060102-150405.000000000"), security.NewToken(16))
+	if err := storage.StageImage(n, imgData); err != nil {
+		http.Error(w, "Write image failed", 507)
+		log.Print("evidence write failed")
+		return
+	}
+	// A COMMIT error is ambiguous. Leave the journal intact until startup.
+	outcomeKnown, committed := true, false
+	defer func() {
+		if outcomeKnown {
+			if e := storage.FinishImage(n, committed); e != nil {
+				log.Print("evidence reconciliation pending")
+			}
+		}
+	}()
 	var p provider
 	state, reason, answer := "skipped", "", ""
 	if development {
@@ -414,8 +508,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	result, err := tx.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
 	if err != nil {
 		http.Error(w, "Event insert failed", 500)
-		log.Println("event insert failed:", err)
-		_ = storage.RemoveImage(n)
+		log.Print("event insert failed")
 		return
 	}
 
@@ -423,19 +516,20 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	if err == nil {
 		err = initialTasks(tx, id, decision, development, state, reason, p)
 	}
-	if err == nil && bound != "" {
-		_, err = tx.Exec("UPDATE mobile_receipts SET event_id=? WHERE device_id=? AND request_id=?", id, bound, request.key)
+	if err == nil && numbered {
+		err = request.link(tx, deviceID, id, bound != "", reliable)
 	}
 	if err != nil {
-		_ = storage.RemoveImage(n)
 		mobileFail(w)
 		return
 	}
-	// Unknown commit outcome: never delete possibly committed evidence.
+	outcomeKnown = false
 	if err = tx.Commit(); err != nil {
 		mobileFail(w)
 		return
 	}
+	outcomeKnown, committed = true, true
+	stream.BroadcastFrame(deviceID, imgData)
 	publishAlert(id, deviceID, n, now, decision, development)
 	if state == "queued" {
 		wake(analysisWake)
@@ -444,9 +538,13 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		wake(noticeWake)
 	}
 
-	if development || bound != "" || r.Header.Get("Accept") == "application/json" {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"id": id, "filename": n, "rule": decision})
+	if development || numbered || r.Header.Get("Accept") == "application/json" {
+		resp := map[string]any{"id": id, "filename": n, "rule": decision}
+		if numbered {
+			resp["request_id"] = hex.EncodeToString(request.key)
+			resp["duplicate"] = false
+		}
+		reply(w, resp)
 		return
 	}
 	fmt.Fprintf(w, "OK")
@@ -454,7 +552,13 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 
 func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 	query := "SELECT id, IFNULL(filename,''), capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
-	args := []interface{}{}
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
+	}
+	filter, args := s.scope("device_id")
+	query += filter
 	if r.URL.Query().Get("alerts") == "open" {
 		query += " AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'"
 	}
@@ -467,6 +571,10 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 		args = append(args, deviceID)
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		if s.role() == "viewer" {
+			http.Error(w, "Forbidden", 403)
+			return
+		}
 		query += " AND (filename LIKE ? OR ai_analysis LIKE ? OR tags LIKE ?)"
 		like := "%" + q + "%"
 		args = append(args, like, like, like)
@@ -489,6 +597,17 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e.Rule = rule
+		if s.role() == "viewer" {
+			e.Filename, e.Tags, e.AIAnalysis, e.AnalysisError = "", "", "", ""
+			var public struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal(rule, &public) == nil {
+				e.Rule, _ = json.Marshal(public)
+			} else {
+				e.Rule = nil
+			}
+		}
 		e.CaptureTime = "时间不详"
 		if t.Valid && !t.Time.IsZero() {
 			e.CaptureTime = t.Time.In(models.CstZone).Format("2006-01-02 15:04:05")
@@ -508,7 +627,13 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	rows, err := database.DB.QueryContext(r.Context(), "SELECT d.id, d.last_seen, d.enabled, (SELECT filename FROM events e2 WHERE e2.device_id = d.id ORDER BY capture_time DESC LIMIT 1) as last_image FROM devices d ORDER BY d.last_seen DESC")
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
+	}
+	filter, args := s.scope("d.id")
+	rows, err := database.DB.QueryContext(r.Context(), "SELECT d.id, d.last_seen, d.enabled, (SELECT filename FROM events e2 WHERE e2.device_id = d.id ORDER BY capture_time DESC LIMIT 1) as last_image FROM devices d WHERE 1=1"+filter+" ORDER BY d.last_seen DESC", args...)
 	if err != nil {
 		http.Error(w, "Device status unavailable", 503)
 		return
@@ -527,11 +652,14 @@ func DevicesAPIHandler(w http.ResponseWriter, r *http.Request) {
 		if t.Valid {
 			d.LastActive = t.Time.In(models.CstZone).Format("2006-01-02 15:04:05")
 		}
-		if lastImage.Valid {
+		if lastImage.Valid && s.role() != "viewer" {
 			d.LastImage = lastImage.String
 		}
 		d.Enabled = enabled == 1
-		d.PreviewLive = d.Enabled && stream.PreviewLive(d.ID)
+		if s.role() != "viewer" {
+			d.PreviewLive = d.Enabled && stream.PreviewLive(d.ID)
+			d.Health = deviceHealth(d.ID)
+		}
 		devices = append(devices, d)
 	}
 	if rows.Err() != nil {
@@ -557,7 +685,7 @@ func SettingsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
-	config.UpdateConfig(func(cfg *models.Config) {
+	if err := config.UpdateConfig(func(cfg *models.Config) {
 		cfg.AIEndpoint = c.AIEndpoint
 		if c.AIKey != "" && c.AIKey != config.DefaultKey {
 			cfg.AIKey = c.AIKey
@@ -575,7 +703,10 @@ func SettingsHandler(w http.ResponseWriter, r *http.Request) {
 		if c.UploadRetentionDays > 0 {
 			cfg.UploadRetentionDays = c.UploadRetentionDays
 		}
-	})
+	}); err != nil {
+		mobileFail(w)
+		return
+	}
 	fmt.Fprint(w, `{"status":"ok"}`)
 }
 
@@ -617,20 +748,51 @@ func AvatarUploadHandler(w http.ResponseWriter, r *http.Request) {
 	if !requireCSRF(w, r) {
 		return
 	}
-	r.ParseMultipartForm(10 << 20)
-	f, h, e := r.FormFile("avatar")
-	if e != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		http.Error(w, "Invalid avatar", 413)
+		return
+	}
+	f, _, err := r.FormFile("avatar")
+	if err != nil {
+		http.Error(w, "Missing avatar", 400)
 		return
 	}
 	defer f.Close()
-	os.MkdirAll("./uploads/avatars", 0755)
-	n := fmt.Sprintf("avatar_%d%s", time.Now().Unix(), filepath.Ext(h.Filename))
-	d, _ := os.Create("./uploads/avatars/" + n)
-	defer d.Close()
-	io.Copy(d, f)
-	config.UpdateConfig(func(cfg *models.Config) {
-		cfg.Avatar = n
-	})
+	data, err := io.ReadAll(f)
+	if err != nil {
+		http.Error(w, "Invalid avatar", 400)
+		return
+	}
+	format := imageFormat(data)
+	if format == "" {
+		http.Error(w, "Unsupported image", 415)
+		return
+	}
+	dir := storage.ImagePath("avatars")
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		mobileFail(w)
+		return
+	}
+	dest, err := os.CreateTemp(dir, "avatar_*."+format)
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	n := filepath.Base(dest.Name())
+	_, err = dest.Write(data)
+	if closeErr := dest.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = config.UpdateConfig(func(cfg *models.Config) { cfg.Avatar = n })
+	}
+	if err != nil {
+		_ = os.Remove(dest.Name())
+		mobileFail(w)
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "url": "/uploads/avatars/" + n})
 }
 
@@ -646,15 +808,42 @@ func UpdateProfileHandler(w http.ResponseWriter, r *http.Request) {
 		Username string
 		Password string
 	}
-	json.NewDecoder(r.Body).Decode(&d)
-	config.UpdateConfig(func(cfg *models.Config) {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&d) != nil || (d.Password != "" && (len([]rune(d.Password)) < 12 || len(d.Password) > 512)) {
+		http.Error(w, "Invalid profile", 400)
+		return
+	}
+	if scopedAccess && d.Username != "" {
+		var n int
+		if err := database.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM access_accounts WHERE username=?", d.Username).Scan(&n); err != nil {
+			mobileFail(w)
+			return
+		}
+		if n != 0 {
+			http.Error(w, "Account unavailable", 409)
+			return
+		}
+	}
+	if err := config.UpdateConfig(func(cfg *models.Config) {
 		if d.Username != "" {
 			cfg.AdminUser = d.Username
 		}
 		if d.Password != "" {
 			cfg.AdminPass = security.HashPassword(d.Password)
 		}
-	})
+	}); err != nil {
+		mobileFail(w)
+		return
+	}
+	if d.Username != "" || d.Password != "" {
+		sessionMu.Lock()
+		for k, s := range sessions {
+			if s.role() == "admin" {
+				delete(sessions, k)
+			}
+		}
+		sessionMu.Unlock()
+		clearSessionCookies(w, r)
+	}
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
@@ -687,6 +876,7 @@ func AnalyzeHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(models.AnalysisResponse{Error: why})
 		return
 	}
+	resource(r, "file", fname)
 	retryAnalysis(w, r, fname)
 }
 
@@ -711,6 +901,7 @@ func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid filename", 400)
 		return
 	}
+	resource(r, "file", payload.Filename)
 	updateEvent(w, r, payload.Filename, payload.Status, payload.Tags)
 }
 
@@ -724,28 +915,20 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 	if database.DB == nil || database.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM event_tasks WHERE state IN ('queued','processing')").Scan(&backlog) != nil {
 		status = "db_error"
 	}
+	store, _ := storageStatus()
+	if status == "ok" && (store == "low" || store == "unavailable") {
+		status = "storage_error"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if status != "ok" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  status,
-		"uptime":  int(time.Since(serverStart).Seconds()),
+		"storage": store, "uptime": int(time.Since(serverStart).Seconds()),
 		"queue":   backlog,
 		"version": models.Version, "ai": ai,
 	})
-}
-
-func requireDeviceKey(w http.ResponseWriter, r *http.Request) bool {
-	config.ConfigMu.RLock()
-	deviceKey := config.AppConfig.DeviceKey
-	config.ConfigMu.RUnlock()
-	if deviceKey == "" {
-		http.Error(w, "Device key is not configured", 503)
-		return false
-	}
-	provided := r.Header.Get("X-Device-Key")
-	if provided != deviceKey {
-		http.Error(w, "Unauthorized", 401)
-		return false
-	}
-	return true
 }
 
 func getClientIP(r *http.Request) string {
@@ -764,6 +947,16 @@ func (rl *rateLimiter) Allow(key string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	win, ok := rl.items[key]
+	if !ok && len(rl.items) >= 4096 {
+		for id, v := range rl.items {
+			if time.Since(v.start) > rl.window {
+				delete(rl.items, id)
+			}
+		}
+		if len(rl.items) >= 4096 {
+			return false
+		}
+	}
 	if !ok || time.Since(win.start) > rl.window {
 		rl.items[key] = &rateWindow{start: time.Now(), count: 1}
 		return true
@@ -798,14 +991,6 @@ func isSafeDeviceID(id string) bool {
 	return true
 }
 
-func isSupportedImage(data []byte) bool {
-	if len(data) < 512 {
-		return false
-	}
-	mime := http.DetectContentType(data[:512])
-	return mime == "image/jpeg" || mime == "image/png" || mime == "image/webp"
-}
-
 func getSession(r *http.Request) (sessionInfo, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
@@ -814,9 +999,10 @@ func getSession(r *http.Request) (sessionInfo, bool) {
 	sessionMu.RLock()
 	s, ok := sessions[c.Value]
 	sessionMu.RUnlock()
-	if !ok || time.Now().After(s.Expires) {
+	if !ok || !time.Now().Before(s.Expires) || !s.current(r.Context()) {
 		return sessionInfo{}, false
 	}
+	actor(r, s.role(), s.Username)
 	return s, true
 }
 
@@ -826,7 +1012,7 @@ func requireCSRF(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "Unauthorized", 401)
 		return false
 	}
-	if r.Header.Get("X-CSRF-Token") != session.CSRF {
+	if !session.permits(r.URL.Path) || session.CSRF == "" || r.Header.Get("X-CSRF-Token") != session.CSRF {
 		http.Error(w, "CSRF invalid", 403)
 		return false
 	}
@@ -877,13 +1063,7 @@ func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func newToken(size int) string {
-	b := make([]byte, size)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b)
-}
+func newToken(size int) string { return security.NewToken(size) }
 
 func StartRetentionWorker() {
 	cleanupOldUploads()
@@ -902,19 +1082,45 @@ func cleanupOldUploads() {
 		return
 	}
 	cutoff := time.Now().In(models.CstZone).AddDate(0, 0, -days)
-	rows, err := database.DB.Query("SELECT filename FROM events WHERE capture_time < ?", cutoff)
-	if err != nil {
-		log.Println("retention query failed:", err)
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var filename string
-		if err := rows.Scan(&filename); err == nil && isSafeFilename(filename) {
-			_ = storage.RemoveImage(filename)
+	// Use the same staged deletion and receipt tombstones as manual deletion.
+	// Page by ID, closing the rows before opening a write transaction.
+	var after int64
+	for {
+		rows, err := database.DB.Query("SELECT id, filename FROM events WHERE capture_time<? AND id>? ORDER BY id LIMIT 100", cutoff, after)
+		if err != nil {
+			log.Print("retention query failed")
+			return
 		}
-	}
-	if _, err := database.DB.Exec("DELETE FROM events WHERE capture_time < ?", cutoff); err != nil {
-		log.Println("retention delete failed:", err)
+		type candidate struct {
+			id   int64
+			name sql.NullString
+		}
+		var batch []candidate
+		for rows.Next() {
+			var x candidate
+			if rows.Scan(&x.id, &x.name) != nil {
+				rows.Close()
+				log.Print("retention scan failed")
+				return
+			}
+			batch = append(batch, x)
+		}
+		rows.Close()
+		if rows.Err() != nil {
+			log.Print("retention read failed")
+			return
+		}
+		for _, x := range batch {
+			after = x.id
+			if !captureName(x.name.String) {
+				log.Printf("retention invalid evidence id=%d", x.id)
+				continue
+			}
+			status, _ := deleteCapture(database.DB, x.id, x.name.String)
+			log.Printf("audit actor=retention resource=%s action=delete status=%d", auditName("event", fmt.Sprint(x.id)), status)
+		}
+		if len(batch) < 100 {
+			return
+		}
 	}
 }

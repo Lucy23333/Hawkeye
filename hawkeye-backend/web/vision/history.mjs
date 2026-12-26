@@ -83,6 +83,12 @@ async function summary(){
    text('small','任务排队 '+d.length+' · 执行中 '+d.running),
    text('small','分析完成 '+d.processed+' · 失败 '+d.failed),
    text('small','通知确认 '+d.sent+' · 失败 '+d.undelivered))
+  if(d.storage){
+   const disk={ok:'正常',low:'空间不足',unavailable:'不可用',unknown:'待确认'}[d.storage]||'待确认'
+   info.append(text('small','数据库 '+(d.database==='ok'?'正常':'待确认')+' · 存储 '+disk+
+    (d.disk_free_bytes>=0?' · 余 '+(d.disk_free_bytes/1073741824).toFixed(1)+' GiB':'')))
+   if(d.legacy_uploads)info.append(text('small','旧协议上传 '+d.legacy_uploads+' 次，无法跨重试去重'))
+  }
   const plot=text('div','近 7 天预警 · 北京时间')
   const week=el('div')
   week.className='he-week'

@@ -82,6 +82,9 @@ func serve(container bool) error {
 		return err
 	}
 	defer db.Close()
+	if err := handlers.PrepareAccess(db); err != nil {
+		return err
+	}
 	if err = handlers.ConfigureAlerts(true); err != nil {
 		return err
 	}
@@ -118,6 +121,9 @@ func serve(container bool) error {
 	if err = handlers.RecoverDeletes(db); err != nil {
 		return err
 	}
+	if err := handlers.PrepareCaptures(db); err != nil {
+		return err
+	}
 	config.AppConfig = models.Config{AdminUser: user, AdminPass: security.HashPassword(password), DeviceKey: uploadKey}
 	handlers.SetTemplates(web.Content)
 	addr := address
@@ -141,6 +147,10 @@ func routes(db *sql.DB) http.Handler {
 		json.NewEncoder(w).Encode(map[string]string{"mode": marker, "version": models.Version, "ai": "disabled", "notifications": "disabled", "retention": "disabled"})
 	})
 	mux.HandleFunc("/login", handlers.LoginHandler)
+	mux.HandleFunc("/api/session", handlers.AuthMiddleware(handlers.SessionHandler))
+	mux.HandleFunc("/api/access/devices", handlers.AuthMiddleware(handlers.AccessHandler))
+	mux.HandleFunc("/api/access/users", handlers.AuthMiddleware(handlers.AccessHandler))
+	mux.HandleFunc("/api/heartbeat", handlers.HeartbeatHandler)
 	mux.HandleFunc("/logout", handlers.LogoutHandler)
 	mux.HandleFunc("/upload", handlers.DevelopmentUploadHandler)
 	mux.HandleFunc("/api/preview", handlers.DevelopmentUploadHandler)
@@ -166,6 +176,7 @@ func routes(db *sql.DB) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(index)
 	})
+	audited := handlers.AuditHTTP(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -177,6 +188,6 @@ func routes(db *sql.DB) http.Handler {
 			http.Error(w, "invalid origin", 403)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		audited.ServeHTTP(w, r)
 	})
 }

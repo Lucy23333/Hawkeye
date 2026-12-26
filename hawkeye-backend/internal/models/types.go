@@ -46,13 +46,23 @@ type APIResponse struct {
 	Events []Event `json:"events"`
 }
 
+type CameraHealth struct {
+	State           string `json:"state"`
+	HeartbeatMS     int64  `json:"heartbeat_ms"`
+	LastFrameMS     int64  `json:"last_frame_ms"`
+	LastInferenceMS int64  `json:"last_inference_ms"`
+	QueueLength     int64  `json:"queue_length"`
+	OldestMS        int64  `json:"oldest_ms"`
+}
+
 // DeviceInfo 设备信息
 type DeviceInfo struct {
-	PreviewLive bool   `json:"preview_live"`
-	ID          string `json:"id"`
-	LastImage   string `json:"last_image"`
-	LastActive  string `json:"last_active"`
-	Enabled     bool   `json:"enabled"`
+	Health      *CameraHealth `json:"health,omitempty"`
+	PreviewLive bool          `json:"preview_live"`
+	ID          string        `json:"id"`
+	LastImage   string        `json:"last_image"`
+	LastActive  string        `json:"last_active"`
+	Enabled     bool          `json:"enabled"`
 }
 
 // AnalysisResponse AI分析响应

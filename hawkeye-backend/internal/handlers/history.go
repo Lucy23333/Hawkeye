@@ -56,6 +56,12 @@ func retryAnalysis(w http.ResponseWriter, r *http.Request, filename string) {
 }
 
 func updateEvent(w http.ResponseWriter, r *http.Request, filename, status, tags string) {
+	s, ok := getSession(r)
+	if !ok || !s.permits("/api/events/update") {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	filter, args := s.scope("device_id")
 	if (status != "" && status != "open" && status != "closed") || len([]rune(tags)) > 255 {
 		http.Error(w, "Invalid event update", 400)
 		return
@@ -68,7 +74,7 @@ func updateEvent(w http.ResponseWriter, r *http.Request, filename, status, tags 
 	defer tx.Rollback()
 	var id int64
 	var old, labels string
-	err = tx.QueryRow("SELECT id,COALESCE(status,'open'),COALESCE(tags,'') FROM events WHERE filename=? FOR UPDATE", filename).Scan(&id, &old, &labels)
+	err = tx.QueryRow("SELECT id,COALESCE(status,'open'),COALESCE(tags,'') FROM events WHERE filename=?"+filter+" FOR UPDATE", append([]any{filename}, args...)...).Scan(&id, &old, &labels)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -78,10 +84,10 @@ func updateEvent(w http.ResponseWriter, r *http.Request, filename, status, tags 
 		return
 	}
 	if status != "" && status != old {
-		err = history(tx, id, "admin", status, 0, "")
+		err = history(tx, id, s.role(), status, 0, "")
 	}
 	if err == nil && tags != "" && tags != labels {
-		err = history(tx, id, "admin", "tagged", 0, "")
+		err = history(tx, id, s.role(), "tagged", 0, "")
 	}
 	if err == nil {
 		_, err = tx.Exec("UPDATE events SET status=COALESCE(NULLIF(?,''),status),tags=COALESCE(NULLIF(?,''),tags) WHERE id=?", status, tags, id)
@@ -109,9 +115,15 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid event", 400)
 		return
 	}
+	s, ok := getSession(r)
+	if !ok || !s.permits("/api/events/history") {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	filter, args := s.scope("device_id")
 	var at sql.NullTime
 	var state string
-	err = database.DB.QueryRowContext(r.Context(), "SELECT capture_time,COALESCE(status,'open') FROM events WHERE id=?", id).Scan(&at, &state)
+	err = database.DB.QueryRowContext(r.Context(), "SELECT capture_time,COALESCE(status,'open') FROM events WHERE id=?"+filter, append([]any{id}, args...)...).Scan(&at, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -155,6 +167,12 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET only", 405)
 		return
 	}
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
+	}
+	filter, scopeArgs := s.scope("device_id")
 	tx, err := database.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		mobileFail(w)
@@ -178,17 +196,25 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 		args = append(args, day, day.AddDate(0, 0, 1))
 		dest = append(dest, &counts[i])
 	}
-	query += ` FROM (SELECT capture_time,status,analysis_status,JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AS is_alert FROM events) e`
+	query += ` FROM (SELECT capture_time,status,analysis_status,JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AS is_alert FROM events WHERE 1=1` + filter + ") e"
+	args = append(args, scopeArgs...)
 	if tx.QueryRow(query, args...).Scan(dest...) != nil {
 		mobileFail(w)
 		return
 	}
 	err = tx.QueryRow(`SELECT COUNT(IF(state='queued',1,NULL)),COUNT(IF(state='processing',1,NULL)),
- COUNT(IF(kind='notice' AND state='done',1,NULL)),COUNT(IF(kind='notice' AND state='failed',1,NULL)) FROM event_tasks`).Scan(&waiting, &running, &sent, &undelivered)
+ COUNT(IF(kind='notice' AND state='done',1,NULL)),COUNT(IF(kind='notice' AND state='failed',1,NULL)) FROM event_tasks JOIN events ON events.id=event_tasks.event_id WHERE 1=1`+filter, scopeArgs...).Scan(&waiting, &running, &sent, &undelivered)
 	if err != nil || tx.Commit() != nil {
 		mobileFail(w)
 		return
 	}
-	reply(w, map[string]any{"total": total, "alerts": alerts, "pending": pending, "dates": dates, "counts": counts,
-		"length": waiting, "running": running, "processed": processed, "failed": failed, "sent": sent, "undelivered": undelivered})
+	metrics := map[string]any{"database": "ok", "total": total, "alerts": alerts, "pending": pending, "dates": dates, "counts": counts,
+		"length": waiting, "running": running, "processed": processed, "failed": failed, "sent": sent, "undelivered": undelivered}
+	if s.role() != "viewer" {
+		metrics["storage"], metrics["disk_free_bytes"] = storageStatus()
+		if s.role() == "admin" {
+			metrics["legacy_uploads"] = legacyUploads.Load()
+		}
+	}
+	reply(w, metrics)
 }

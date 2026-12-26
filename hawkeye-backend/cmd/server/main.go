@@ -27,7 +27,13 @@ func main() {
 		log.Fatal(err)
 	}
 	database.InitDB()
+	if err := handlers.PrepareAccess(database.DB); err != nil {
+		log.Fatal(err)
+	}
 	if err := handlers.RecoverDeletes(database.DB); err != nil {
+		log.Fatal(err)
+	}
+	if err := handlers.PrepareCaptures(database.DB); err != nil {
 		log.Fatal(err)
 	}
 	if err := database.EnsureRuleSchema(database.DB); err != nil {
@@ -52,6 +58,10 @@ func main() {
 	http.HandleFunc("/manage", handlers.AuthMiddleware(handlers.ManageHandler(false)))
 	http.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))
 	http.HandleFunc("/login", handlers.LoginHandler)
+	http.HandleFunc("/api/session", handlers.AuthMiddleware(handlers.SessionHandler))
+	http.HandleFunc("/api/access/devices", handlers.AuthMiddleware(handlers.AccessHandler))
+	http.HandleFunc("/api/access/users", handlers.AuthMiddleware(handlers.AccessHandler))
+	http.HandleFunc("/api/heartbeat", handlers.HeartbeatHandler)
 	http.HandleFunc("/logout", handlers.LogoutHandler)
 	http.HandleFunc("/camera", handlers.AuthMiddleware(handlers.CameraHandler))
 	http.HandleFunc("/vision/", web.Vision)
@@ -89,6 +99,7 @@ func main() {
 	fmt.Println("Hawkeye http://" + addr)
 	srv := &http.Server{
 		Addr:              addr,
+		Handler:           handlers.AuditHTTP(http.DefaultServeMux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,

@@ -48,6 +48,10 @@ func (s Schedule) Armed(now time.Time) bool {
 }
 
 type Decision struct {
+	CapturedMS int64  `json:"captured_ms,omitempty"`
+	ReceivedMS int64  `json:"received_ms,omitempty"`
+	Delayed    bool   `json:"delayed,omitempty"`
+	ClockSkew  bool   `json:"clock_skew,omitempty"`
 	Source     string `json:"source"`
 	People     int    `json:"people"`
 	Window     string `json:"window"`

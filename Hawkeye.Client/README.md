@@ -31,3 +31,11 @@ dotnet publish Hawkeye.Client/Hawkeye.Client.csproj -c Release -r win-x64 --self
 ```
 
 保留发布目录内的运行库和模型。`clientsettings.json`、`Snapshots` 和个人发布配置仅在受控环境保存，不随源码或安装包分发。
+
+## 断网和重启
+
+先升级后端。可靠上传默认开启，先持久化再投递。启动客户端时会恢复当前目标的待传项，并可能上报心跳。程序只读取自身目录的 `clientsettings.json`，请限制文件访问权限。旧服务器需关闭 `ReliableUploads`，此时只支持在线上传。
+
+本机队列在 `%LOCALAPPDATA%\Hawkeye\Outbox`，按服务地址、设备号和密钥组合隔离。记录包含原图，使用独立 Windows 账号保管。默认上限为 200 条、256 MiB、168 小时，保留 128 MiB 磁盘空间。对应设置为 `QueueMaxItems`、`QueueMaxMiB`、`QueueMaxHours`、`QueueReserveMiB`。过期、冲突、回执异常和已删除项会保留待处理。更换目标或轮换密钥前先核对原队列，旧队列不会自动转交给新身份。
+
+从仓库根目录执行 `dotnet run --project Hawkeye.Client.Tests` 可用合成图片测试上传和重启恢复。Windows 上还需单独验证界面、模型加载和真实进程重启。

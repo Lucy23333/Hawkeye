@@ -46,20 +46,22 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing']){
   assert.equal(await t.evaluate(async path=>(await fetch(path)).status,path),404)
  }
- const upload=(p,id,key)=>p.evaluate(async({id,key})=>{
+ const captured=Date.now()
+ const upload=(p,id,key,ms=captured)=>p.evaluate(async({id,key,ms})=>{
     const c=document.createElement('canvas')
     const form=new FormData()
     form.append('image',await new Promise(resolve=>c.toBlob(resolve,'image/jpeg')),'img.jpg')
-    for(const [k,v] of Object.entries({capture_source:'detector',person_count:'1',request_id:key,captured_ms:String(Date.now()),device_id:id}))form.append(k,v)
+    for(const [k,v] of Object.entries({capture_source:'detector',person_count:'1',request_id:key,captured_ms:String(ms),device_id:id}))form.append(k,v)
     const r=await fetch('/upload',{method:'POST',headers:{'X-Hawkeye-Mobile':'1'},body:form})
     return r.ok?await r.json():r.status
- },{id,key})
+ },{id,key,ms})
  const req='a'.repeat(32)
  assert.equal(await upload(t,second.id,req),403)
  const dup=await Promise.all([upload(u,second.id,req),upload(u,second.id,req)])
  assert.equal(dup[0].id,dup[1].id)
  assert.ok(dup.some(x=>x.duplicate)&&dup.some(x=>!x.duplicate))
  assert.equal(dup[0].rule.status,'alert')
+ assert.equal(await upload(u,second.id,req,captured+1),409)
  console.log('two devices, TLS, single-use code, ID guard, restricted routes, concurrent replay OK')
  await t.locator('#auto').uncheck()
  await t.locator('#start').click()

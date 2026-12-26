@@ -113,9 +113,10 @@ figure #device,figure svg{color:#98ecde}
 </aside>
 </div>
 <div role="status" id="notice">浏览器在本机识别人。抓拍上传至 Hawkeye，服务器按布防时段判断是否预警。</div>
-{{if .}}<div id="sync" role="status">正在检查本机待传照片</div>
-<small>断网抓拍会暂存在此浏览器，恢复后自动补传。请勿在公用设备上使用。</small>
-<button id="discard" hidden>清除待传</button>{{end}}
+<div id="sync" role="status">正在检查本机待传照片</div>
+<small><span id="persistence">抓拍暂存在此浏览器，最多 50 张或 64 MiB。重新打开同一设备页可自动补传，超过 7 天需手动清理。请勿在公用设备使用。</span></small>
+<div><button id="clearHeld" hidden>清除需处理项</button> <button id="discard" hidden>清除全部待传</button></div>
+<small id="heartbeat"></small>
 <footer><span>仅使用视频 · 不录音</span><span>锁屏或切换应用会暂停检测</span></footer>
 </main>
 <script type="module" src="/vision/camera.mjs"></script>

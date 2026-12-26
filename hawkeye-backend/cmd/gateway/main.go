@@ -104,7 +104,7 @@ func gateway(host string, upstream *url.URL) http.Handler {
 			case "/":
 				http.Redirect(w, r, "/app", 302)
 				return
-			case "/app", "/login", "/logout", "/manage", "/camera", "/api/queue", "/api/devices", "/api/events", "/api/events/subscribe", "/api/events/history", "/api/stream":
+			case "/app", "/login", "/api/session", "/manage", "/camera", "/api/queue", "/api/devices", "/api/events", "/api/events/subscribe", "/api/events/history", "/api/stream":
 			default:
 				if !strings.HasPrefix(p, "/vision/") && !strings.HasPrefix(p, "/uploads/") {
 					http.NotFound(w, r)
@@ -132,7 +132,7 @@ func gateway(host string, upstream *url.URL) http.Handler {
 					http.Error(w, "slow down", 429)
 					return
 				}
-			case "/api/events/update", "/delete":
+			case "/api/events/update", "/delete", "/api/heartbeat", "/logout":
 			case "/upload", "/api/preview":
 				limit = 12 << 20
 			default:

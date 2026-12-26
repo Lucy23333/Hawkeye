@@ -67,3 +67,12 @@ export function shell(dev,onSwitch){
   show()
  }
 }
+
+export async function signOut(){
+ const csrf=document.cookie.split('; ').find(c=>c.startsWith('csrf='))?.slice(5)
+ try{
+  const response=await fetch('/logout',{method:'POST',headers:{'X-CSRF-Token':csrf||''}})
+  if(response.status===204||response.status===401||response.redirected){location.replace('/login');return}
+ }catch{}
+ alert('未确认退出，请检查网络后重试。')
+}
