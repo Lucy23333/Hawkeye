@@ -6,7 +6,19 @@ Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处�
 
 ## 开发与测试
 
-以下命令从本目录执行。使用支持 `--wait` 的 Docker Compose，确保开发 Web 和数据库的回环端口可用。
+以下命令从本目录执行。日常检查可直接用 Go、Node.js 22 及以上和已安装的 Chrome，无需启动数据库或容器。
+
+```sh
+go test -mod=vendor ./...
+go vet -mod=vendor ./...
+node --test tests/vision.test.mjs tests/outbox-browser.mjs
+```
+
+浏览器测试在临时配置中打开回环页面，使用真实 IndexedDB 和模拟回执，检查普通网页及配对手机的队列。它不会下载浏览器、访问摄像头或写入演示库。macOS 默认使用应用程序目录中的 Google Chrome，其他位置可设置 `CHROME_BIN` 指向可执行文件。仅运行规则测试可用 `node --test tests/vision.test.mjs`。
+
+### 容器演示
+
+使用支持 `--wait` 的 Docker Compose，确保开发 Web 和数据库的回环端口可用。以下演示会追加合成数据。
 
 ```sh
 sh dev.sh demo
@@ -17,10 +29,6 @@ curl -fsS http://127.0.0.1:18080/health
 进入[开发环境](http://127.0.0.1:18080/)查看合成记录。开发服务禁用外发分析、通知和自动清理。测试结束后运行 `sh dev.sh stop`。避免将开发服务暴露到共享网络。
 
 如需直接调试 Go 代码，安装与 `go.mod` 兼容的 Go 工具链，运行 `sh dev.sh db` 启动开发数据库，再执行 `go run -mod=vendor ./cmd/dev`。退出调试进程后再恢复 Compose 应用。
-
-```sh
-go test -mod=vendor ./...
-```
 
 ## 服务组件
 

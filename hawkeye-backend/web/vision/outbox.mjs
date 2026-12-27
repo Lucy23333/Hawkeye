@@ -32,7 +32,7 @@ const expired=(record,now)=>now-(record.queuedAt??record.captured)>=capacity.ttl
 export function selectPending(records,now){
   let ready,wait=Infinity,held=0,reason='',oldest=0
   for(const r of records){
-    if(!oldest||r.captured<oldest)oldest=r.captured
+    if(r.captured>0&&(!oldest||r.captured<oldest))oldest=r.captured
     const blocked=r.blocked||(expired(r,now)?'超过 7 天，停止自动补传':'')
     if(blocked){held++;reason ||= blocked}
     else if(r.next>now)wait=Math.min(wait,r.next-now)
@@ -51,6 +51,24 @@ function openQueue(name) {
   })
 }
 
+// Read both the original phone Blob and the byte fallback. A broken entry
+// stays on disk, counts toward capacity and is never sent or silently deleted.
+function readRecord(slot,row){
+  const blob=row?.blob
+  const native=blob instanceof Blob
+  const bytes=blob?.data instanceof ArrayBuffer?blob.data.byteLength:0
+  const size=native?blob.size:bytes
+  const validImage=size>0&&(native||(blob.size===size&&typeof blob.type==='string'))
+  const validTime=Number.isSafeInteger(row?.captured)&&row.captured>0
+  if(!validImage||!validTime||typeof row.key!=='string'||!/^[0-9a-f]{32}$/i.test(row.key)||
+    (row.queuedAt!=null&&!Number.isSafeInteger(row.queuedAt))||
+    (row.next!=null&&!Number.isFinite(row.next))||
+    !['manual','detector'].includes(row.kind)){
+    return {slot,captured:validTime?row.captured:0,blob:{size},blocked:'本机记录损坏，请人工核对'}
+  }
+  return {...row,slot}
+}
+
 // The queue is small and bounded. Scan in one transaction for atomic admission
 // across tabs. Never hold the transaction open while waiting for the network.
 function inspect(db,fn) {
@@ -64,7 +82,7 @@ function inspect(db,fn) {
     store.openCursor().onsuccess=e=>{
       const cursor=e.target.result
       if(cursor){
-        records.push({slot:cursor.key,...cursor.value})
+        records.push(readRecord(cursor.key,cursor.value))
         cursor.continue()
         return
       }
@@ -93,7 +111,8 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
   let stats={count:0,oldest:0}
   const update=s=>{
     stats={count:s.count,oldest:s.oldest}
-    const queue=s.count?'本机待传 '+s.count+' 张，最早 '+new Date(s.oldest).toLocaleString():'本机无待传照片'
+    const oldest=s.oldest?'，最早 '+new Date(s.oldest).toLocaleString():''
+    const queue=s.count?'本机待传 '+s.count+' 张'+oldest:'本机无待传照片'
     const held=s.held?' · 需处理 '+s.held+' 张，'+s.reason:''
     const pending=s.count>s.held?' · 等待服务器确认'+(!s.ready?'，稍后自动重试':''):''
     report(queue+held+pending+(missed?' · 本页未保存 '+missed+' 张':''),s.count,s.held)
