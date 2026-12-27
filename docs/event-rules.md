@@ -42,6 +42,12 @@ export HAWKEYE_RULES_JSON="$(cat tests/rules.json)"
 
 管理员或获授权的值守员在“复核与时间线”中查看同一事件的各张证据，点击“开始复核”，再选有效、误报或无法判断并关闭。已关闭的事件可以重新打开。操作时间、结论、角色和账号摘要写入时间线。只读用户没有原图、复核或时间线权限。
 
-`POST /api/events/update` 继续接受旧的 `filename` 和 `status`。状态为 `open`、`reviewing`、`closed`。关闭时可传 `verdict`，取 `confirmed`、`false_positive` 或 `uncertain`。提交时间线中的 `expected_status` 和 `expected_latest`（最后一个成员 ID）可检查状态或证据是否更新，收到 409 后须重新核对。复核作用于该事件的全部现存证据，标签仍按抓拍维护。
+`GET /api/events?status=pending` 返回未关闭的抓拍，包含待处理和复核中。也可分别按 `open`、`reviewing`、`closed` 筛选。值守页的 `alerts=open` 只展示未关闭的预警，每个事件保留最新一张。
+
+`POST /api/events/update` 继续接受旧的 `filename` 和 `status`。状态为 `open`、`reviewing`、`closed`。关闭时可传 `verdict`，取 `confirmed`、`false_positive` 或 `uncertain`。复核作用于该事件的全部现存证据，标签仍按抓拍维护。
+
+多人值守时，从 `GET /api/events/history?id=抓拍编号` 读取时间线。提交时把同一响应中的 `revision`、`status` 和 `members` 最后一项分别填入 `expected_revision`、`expected_status` 和 `expected_latest`。单张快捷关闭使用列表中的 `QuickRevision` 作为 `expected_revision`。版本随当前抓拍、处置轮次和证据集合变化，后台分析和通知进度不会使它失效。
+
+即使状态和最后一张图相同，关闭后重开或删除中间证据也会使旧版本失效。收到 409 后刷新时间线并重新核对，避免自动重试覆盖他人结论。旧客户端省略版本时无法检测这些变化，升级后请刷新已打开的页面。
 
 回退前暂停采集并确认队列已清空，保存当前配置和数据库、证据的一致快照。旧程序可读原图和原状态，但不识别复核中、合并及等级语义，回退前逐项核对未完成的复核和通知。不要用旧页面处理新版待传记录。

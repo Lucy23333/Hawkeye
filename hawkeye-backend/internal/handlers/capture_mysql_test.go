@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/jpeg"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -282,4 +283,62 @@ func TestCaptureDelivery(t *testing.T) {
 		t.Fatal("missing evidence or escalation history")
 	}
 	t.Log("12 captures in one incident, 2 SSE alerts and 2 notice tasks")
+	t.Run("large incident list", func(t *testing.T) { checkIncidentList(t, db) })
+}
+
+// Metadata only. Use the same disposable schema as the delivery tests, and
+// compare deltas so existing single captures and merged incidents count too.
+func checkIncidentList(t *testing.T, db *sql.DB) {
+	sessionMu.Lock()
+	sessions["bulk-test"] = sessionInfo{Expires: time.Now().Add(time.Minute)}
+	sessionMu.Unlock()
+	defer func() { sessionMu.Lock(); delete(sessions, "bulk-test"); sessionMu.Unlock() }()
+	get := func(path string, h http.HandlerFunc, dest any) {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "bulk-test"})
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), dest) != nil {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+	type totals struct{ Total, Alerts, Pending int }
+	var before, after totals
+	get("/api/queue", QueueStatusHandler, &before)
+	// Five captures per incident, alternating open, reviewing and closed.
+	_, err := db.Exec(`INSERT INTO events(id,filename,capture_time,device_id,status,rule_detail)
+ WITH RECURSIVE nums(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM nums WHERE n<99)
+ SELECT 100001+i,CONCAT('bulk-',i,'.jpg'),UTC_TIMESTAMP(),'BULK-CI',
+ CASE WHEN i%20<5 THEN 'open' WHEN i%20<10 THEN 'reviewing' ELSE 'closed' END,
+ JSON_OBJECT('status','alert','incident_id',100001+i-i%5,'schema_version',1,
+ 'policy',JSON_OBJECT('merge_seconds',60),'observation',JSON_OBJECT('episode_id',LPAD(HEX(i-i%5),32,'0')))
+ FROM (SELECT a.n*100+b.n AS i FROM nums a CROSS JOIN nums b) fixture`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get("/api/queue", QueueStatusHandler, &after)
+	if after.Total-before.Total != 10000 || after.Alerts-before.Alerts != 2000 || after.Pending-before.Pending != 1000 {
+		t.Fatal("wrong incident totals", before, after)
+	}
+	var list models.APIResponse
+	get("/api/events?alerts=open&device_id=BULK-CI", EventsAPIHandler, &list)
+	if list.Count != 100 || len(list.Events) != 100 {
+		t.Fatal("expected latest 100 pending incidents")
+	}
+	for i, e := range list.Events {
+		want := 109990 - (i/2)*20 - (i%2)*5
+		if e.ID != want || e.Status != []string{"reviewing", "open"}[i%2] || e.QuickRevision != "" {
+			t.Fatalf("row %d: got %d %s, want latest member %d", i, e.ID, e.Status, want)
+		}
+	}
+	var row struct {
+		Members  []int64
+		Revision string
+	}
+	get("/api/events/history?id=109990", HistoryHandler, &row)
+	if fmt.Sprint(row.Members) != "[109986 109987 109988 109989 109990]" || row.Revision == "" {
+		t.Fatal(row)
+	}
+	t.Log("10000 captures, 2000 incidents, 1000 pending, latest 100 groups and five-member timeline verified")
 }

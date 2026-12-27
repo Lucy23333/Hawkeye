@@ -570,7 +570,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 }
 
 func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
-	query := "SELECT id, IFNULL(filename,''), capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail FROM events WHERE 1=1"
+	query := "SELECT id, IFNULL(filename,''), capture_time, IFNULL(ai_analysis, ''), IFNULL(device_id, 'CAM-01'), IFNULL(status, 'open'), IFNULL(tags, ''), IFNULL(analysis_status, 'pending'), IFNULL(analysis_error, ''), IFNULL(analysis_attempts, 0),rule_detail," + reviewSeqSQL + " FROM events WHERE 1=1"
 	s, ok := getSession(r)
 	if !ok {
 		http.Error(w, "Unauthorized", 401)
@@ -583,7 +583,9 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 		query += " AND id IN (SELECT MAX(id) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'" + filter + " GROUP BY " + incidentSQL + ")"
 		args = append(args, args...)
 	}
-	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status == "pending" {
+		query += " AND COALESCE(status,'open')<>'closed'"
+	} else if status != "" {
 		query += " AND status=?"
 		args = append(args, status)
 	}
@@ -613,11 +615,18 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 		var e models.Event
 		var t sql.NullTime
 		var rule []byte
-		if err := rows.Scan(&e.ID, &e.Filename, &t, &e.AIAnalysis, &e.DeviceID, &e.Status, &e.Tags, &e.AnalysisStatus, &e.AnalysisError, &e.AnalysisAttempts, &rule); err != nil {
+		var seq int64
+		if err := rows.Scan(&e.ID, &e.Filename, &t, &e.AIAnalysis, &e.DeviceID, &e.Status, &e.Tags, &e.AnalysisStatus, &e.AnalysisError, &e.AnalysisAttempts, &rule, &seq); err != nil {
 			http.Error(w, "Event decode failed", 500)
 			return
 		}
-		e.Rule = readRule(rule)
+		var single bool
+		e.Rule, single = decodeRule(rule)
+		// Grouped reviews need the full membership snapshot from history.
+		if single && s.role() != "viewer" && e.Status == "open" {
+			id := int64(e.ID)
+			e.QuickRevision = reviewRevision(id, e.Status, seq, []int64{id})
+		}
 		if s.role() == "viewer" {
 			e.Filename, e.Tags, e.AIAnalysis, e.AnalysisError = "", "", "", ""
 			var public struct {

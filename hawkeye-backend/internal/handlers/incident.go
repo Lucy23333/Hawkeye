@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"hawkeye/internal/rules"
 )
@@ -11,6 +12,18 @@ import (
 // A capture remains the unit of evidence, delivery and deletion. Multiple
 // captures may share an incident ID, review status and notification peak.
 const incidentSQL = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.incident_id')) AS UNSIGNED),id)"
+
+// Every status transition adds an audit row to each current member.
+// Analysis retries and notification progress should not interrupt a review.
+const reviewSeqSQL = `COALESCE((SELECT MAX(seq) FROM event_history
+ WHERE event_id=events.id AND kind IN ('admin','operator')
+ AND state IN ('open','reviewing','closed')),0)`
+
+// Bind the snapshot to the selected capture, its review round and the
+// ordered evidence set. A close/reopen cycle or middle deletion must change it.
+func reviewRevision(id int64, state string, seq int64, members []int64) string {
+	return fmt.Sprintf("%x", digest(fmt.Sprintf("%d/%q/%d/%v", id, state, seq, members)))
+}
 
 func lockDevice(tx *sql.Tx, device string) error {
 	var ignored string
@@ -54,18 +67,32 @@ func previousAlert(tx *sql.Tx, device string, d rules.Decision) (*rules.Decision
 
 // Only correct the old zero placeholder on read. Keep unrelated legacy keys.
 func readRule(raw []byte) json.RawMessage {
+	rule, _ := decodeRule(raw)
+	return rule
+}
+
+func decodeRule(raw []byte) (rule json.RawMessage, single bool) {
 	var head struct {
 		Source string
 		Schema int `json:"schema_version"`
+		Policy struct {
+			Merge int `json:"merge_seconds"`
+		} `json:"policy"`
 	}
-	if json.Unmarshal(raw, &head) == nil && head.Schema == 0 && (head.Source == "manual" || head.Source == "legacy") {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	if json.Unmarshal(raw, &head) != nil {
+		return raw, false
+	}
+	if head.Schema == 0 && (head.Source == "manual" || head.Source == "legacy") {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(raw, &fields) == nil {
 			fields["people"] = json.RawMessage("null")
 			raw, _ = json.Marshal(fields)
 		}
 	}
-	return raw
+	return raw, head.Policy.Merge == 0
 }
 
 // The ID of the first capture remains stable even if that evidence is deleted.

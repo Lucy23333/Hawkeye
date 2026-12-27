@@ -57,6 +57,7 @@ async function api(path,body){
  const token=document.cookie.split('; ').find(c=>c.startsWith('csrf='))?.slice(5)
  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':token||''},body:JSON.stringify(body)}:{cache:'no-store'})
  if(r.redirected||r.status===401)throw Error(dev?'请先进入开发环境':'登录已过期，请重新登录')
+ if(path==='/api/events/update'&&r.status===409){refresh();throw Error('处置已更新，请重新核对')}
  if(!r.ok)throw Error('请求失败 · '+r.status)
  return r
 }
@@ -93,7 +94,7 @@ function card(e){
  ack.onclick=async()=>{
   ack.disabled=true
   try{
-   const r=await api('/api/events/update',{filename:e.Filename,status:'closed'})
+   const r=await api('/api/events/update',{filename:e.Filename,status:'closed',expected_status:e.Status,expected_revision:e.QuickRevision})
    if((await r.json()).status!=='ok')throw Error('未确认关闭，请刷新核对')
    tell('已关闭 #'+e.ID+'，原图已保留');refresh()
   }catch(err){tell(err.message);ack.disabled=false}
@@ -109,7 +110,7 @@ function card(e){
  }
  if(role!=='viewer'){
   foot.append(history)
-  if(!d?.policy?.merge_seconds && e.Status!=='reviewing')foot.append(ack)
+  if(e.QuickRevision||closed)foot.append(ack)
  }
  if(role==='admin')foot.append(remove)
  content.append(row,why,node('small',details),node('div',ai,'desc'),foot)

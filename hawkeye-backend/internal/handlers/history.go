@@ -62,6 +62,7 @@ type eventUpdate struct {
 	Verdict  string `json:"verdict"`
 	Expected string `json:"expected_status"`
 	Latest   int64  `json:"expected_latest"`
+	Revision string `json:"expected_revision"`
 }
 
 func (u eventUpdate) valid() bool {
@@ -117,10 +118,10 @@ func updateEvent(w http.ResponseWriter, r *http.Request, u eventUpdate) {
 		mobileFail(w)
 		return
 	}
-	var id, incident int64
+	var id, incident, seq int64
 	var old, labels string
 	var detail []byte
-	err = tx.QueryRow("SELECT id,"+incidentSQL+",COALESCE(status,'open'),COALESCE(tags,''),rule_detail FROM events WHERE filename=? AND BINARY COALESCE(device_id,'')=?"+filter+" FOR UPDATE", append([]any{u.Filename, device}, args...)...).Scan(&id, &incident, &old, &labels, &detail)
+	err = tx.QueryRow("SELECT id,"+incidentSQL+",COALESCE(status,'open'),COALESCE(tags,''),rule_detail,"+reviewSeqSQL+" FROM events WHERE filename=? AND BINARY COALESCE(device_id,'')=?"+filter+" FOR UPDATE", append([]any{u.Filename, device}, args...)...).Scan(&id, &incident, &old, &labels, &detail, &seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -135,6 +136,7 @@ func updateEvent(w http.ResponseWriter, r *http.Request, u eventUpdate) {
 		return
 	}
 	if u.Expected != "" && u.Expected != old || u.Latest != 0 && u.Latest != members[len(members)-1] ||
+		u.Revision != "" && u.Revision != reviewRevision(id, old, seq, members) ||
 		old == "closed" && (u.Status == "reviewing" || u.Verdict != "") {
 		http.Error(w, "Refresh before reviewing", 409)
 		return
@@ -195,14 +197,14 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 	var at sql.NullTime
 	var state, filename, device string
 	var detail []byte
-	var incident int64
-	tx, err := database.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	var incident, seq int64
+	tx, err := database.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		mobileFail(w)
 		return
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow("SELECT capture_time,COALESCE(status,'open'),COALESCE(filename,''),COALESCE(device_id,''),"+incidentSQL+",rule_detail FROM events WHERE id=?"+filter, append([]any{id}, args...)...).Scan(&at, &state, &filename, &device, &incident, &detail)
+	err = tx.QueryRow("SELECT capture_time,COALESCE(status,'open'),COALESCE(filename,''),COALESCE(device_id,''),"+incidentSQL+",rule_detail,"+reviewSeqSQL+" FROM events WHERE id=?"+filter, append([]any{id}, args...)...).Scan(&at, &state, &filename, &device, &incident, &detail, &seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -242,7 +244,8 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		mobileFail(w)
 		return
 	}
-	reply(w, map[string]any{"id": id, "status": state, "steps": steps, "filename": filename, "members": members, "rule": readRule(detail)})
+	reply(w, map[string]any{"id": id, "status": state, "steps": steps, "filename": filename, "members": members, "rule": readRule(detail),
+		"revision": reviewRevision(id, state, seq, members)})
 }
 
 func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {

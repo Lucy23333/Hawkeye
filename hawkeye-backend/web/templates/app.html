@@ -34,7 +34,9 @@
                     <input id="event-search" type="search" placeholder="文件名、分析、标签" aria-label="搜索事件" oninput="fetchEvents()">
                     <select id="event-status" aria-label="处置状态" onchange="fetchEvents()">
                         <option value="">全部状态</option>
-                        <option value="open">未关闭</option>
+                        <option value="pending">未关闭</option>
+                        <option value="open">待处理</option>
+                        <option value="reviewing">复核中</option>
                         <option value="closed">已关闭</option>
                     </select>
                 </div>
@@ -302,7 +304,7 @@
                             ${e.Tags?'<small>'+escapeHTML(e.Tags)+'</small>':''}
                             <button class="he-link" data-history="${Number(e.ID)}">复核与时间线</button>
                             ${!development && !remote && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">重新分析</button>` : ''}
-                            ${e.Status !== 'closed' && e.Status !== 'reviewing' && !e.Rule?.policy?.merge_seconds ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">确认关闭</button>` : ''}
+                            ${e.QuickRevision ? `<button class="btn-analyze btn-ack" data-revision="${escapeAttr(e.QuickRevision)}" data-filename="${escapeAttr(e.Filename || '')}">确认关闭</button>` : ''}
                         </div>
                         <button class="event-delete">删除抓拍</button>
                     </div>`
@@ -326,7 +328,7 @@
                 document.querySelectorAll('.btn-analyze').forEach(btn => {
                     btn.addEventListener('click', () => {
                         if (btn.classList.contains('btn-ack')) {
-                            ackEvent(btn.dataset.filename || '');
+                            ackEvent(btn.dataset.filename || '', btn.dataset.revision);
                             return;
                         }
                         analyze(btn.dataset.filename || '');
@@ -354,9 +356,10 @@
                 fetchEvents();
             } catch {showToast('分析请求失败');}
         }
-        async function ackEvent(f) {
+        async function ackEvent(f,revision) {
             try {
-                const res=await authFetch('/api/events/update',{method:'POST',body:JSON.stringify({filename:f,status:'closed'})});
+                const res=await authFetch('/api/events/update',{method:'POST',body:JSON.stringify({filename:f,status:'closed',expected_status:'open',expected_revision:revision})});
+                if(res.status===409){showToast('处置已更新，请重新核对');fetchEvents();return}
                 if(!res.ok || (await res.json()).status!=='ok')throw Error();
                 showToast('已关闭');fetchEvents();document.dispatchEvent(new Event('hawkeye:refresh'));
             }catch{showToast('未确认关闭，请刷新核对')}

@@ -27,6 +27,7 @@ type Config struct {
 
 // Event 数据库事件模型
 type Event struct {
+	QuickRevision    string          `json:"QuickRevision,omitempty"`
 	Rule             json.RawMessage `json:"Rule"`
 	ID               int             `json:"ID"`
 	Filename         string          `json:"Filename"`

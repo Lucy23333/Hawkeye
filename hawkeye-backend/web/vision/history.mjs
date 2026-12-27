@@ -92,7 +92,7 @@ function reviewPanel(data,current){
    try{
     const r=await fetch('/api/events/update',{method:'POST',
      headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},
-     body:JSON.stringify({filename:data.filename,status,verdict,expected_status:data.status,expected_latest:ids.at(-1)})})
+     body:JSON.stringify({filename:data.filename,status,verdict,expected_status:data.status,expected_latest:ids.at(-1),expected_revision:data.revision})})
     if(r.status===409)throw Error('处置状态或证据已更新，请刷新进度后重新核对。')
     if(!r.ok||r.redirected||(await r.json()).status!=='ok')throw Error('复核未确认，请检查登录状态并刷新进度。')
     document.dispatchEvent(new Event('hawkeye:reviewed'))
