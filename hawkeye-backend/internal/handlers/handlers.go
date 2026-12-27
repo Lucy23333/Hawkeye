@@ -167,9 +167,10 @@ func ManageHandler(development bool) http.HandlerFunc {
 		defer config.ConfigMu.RUnlock()
 		renderTemplate(w, "app.html", struct {
 			models.Config
-			Mobile      bool
-			Development bool
-		}{config.AppConfig, mobileEnabled, development})
+			Mobile       bool
+			Development  bool
+			Verification bool
+		}{config.AppConfig, mobileEnabled, development, verificationEnabled})
 	}
 }
 

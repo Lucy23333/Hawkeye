@@ -85,7 +85,7 @@ test "$(query "SELECT COUNT(*) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_
 echo "Database reconciliation PASS"
 
 # Run mutable queue and authorization fixtures after all fixed-count assertions.
-export HAWKEYE_ACCESS_CONTROL=1
+export HAWKEYE_ACCESS_CONTROL=1 HAWKEYE_VERIFY_SIM=1
 export HAWKEYE_RULES_JSON
 HAWKEYE_RULES_JSON=$(cat "$src/tests/rules.json")
 ./hawkeye >server.log 2>&1 &
@@ -96,3 +96,4 @@ python3 -B "$src/tests/access.py"
 node "$src/tests/incidents.cjs"
 node "$src/tests/tracking.cjs"
 node "$src/tests/optional-client.cjs"
+node "$src/tests/verification.cjs"

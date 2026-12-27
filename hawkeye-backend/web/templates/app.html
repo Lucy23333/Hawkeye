@@ -15,6 +15,7 @@
             <div class="page-head">
                 <div><h1>设备管理</h1><p class="hint" id="preview-summary" role="status">正在核对预览状态…</p></div>
                 <div class="actions">
+                    {{if .Verification}}<a id="verification" class="action" href="/verification">模拟核验</a>{{end}}
                     {{if .Mobile}}<a class="action" href="/pairing">手机配对</a>{{end}}
                     <button class="main" onclick="promptNewDevice()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>自动值守</button>
                 </div>
@@ -101,6 +102,7 @@
         const avatar={{.Avatar}}
         if(avatar)document.getElementById('user-avatar').src='/uploads/avatars/'+encodeURIComponent(avatar)
         if(remote){
+            document.getElementById("verification")?.remove()
             document.querySelectorAll('.menu button:not(#logout)').forEach(btn=>btn.hidden=true)
             document.querySelector('.avatar').disabled=true
             document.getElementById('account-hint').textContent='远程访问 · 编辑账号和系统设置请使用本机入口'

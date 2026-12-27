@@ -98,13 +98,14 @@ func SessionHandler(w http.ResponseWriter, r *http.Request) {
 var scopedAccess, sharedKeyDisabled bool
 
 func PrepareAccess(db *sql.DB) error {
-	for _, flag := range []string{"HAWKEYE_ACCESS_CONTROL", "HAWKEYE_DISABLE_SHARED_KEY"} {
+	for _, flag := range []string{"HAWKEYE_ACCESS_CONTROL", "HAWKEYE_DISABLE_SHARED_KEY", "HAWKEYE_VERIFY_SIM"} {
 		switch os.Getenv(flag) {
 		case "", "0", "1":
 		default:
 			return fmt.Errorf("%s must be 0 or 1", flag)
 		}
 	}
+	verificationEnabled = os.Getenv("HAWKEYE_VERIFY_SIM") == "1"
 	scopedAccess = os.Getenv("HAWKEYE_ACCESS_CONTROL") == "1"
 	sharedKeyDisabled = os.Getenv("HAWKEYE_DISABLE_SHARED_KEY") == "1"
 	if !scopedAccess {
