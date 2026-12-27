@@ -2,7 +2,7 @@
 
 Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处理后台任务。MySQL 保存业务记录，图片单独存储。浏览器端在采集设备上运行人员检测。
 
-[使用指南](../docs/operations.md) · [Linux 部署](../docs/linux-deployment.md) · [客户端接入](../Hawkeye.Client/README.md)
+[使用指南](../docs/operations.md) · [事件规则与复核](../docs/event-rules.md) · [Linux 部署](../docs/linux-deployment.md) · [客户端接入](../Hawkeye.Client/README.md)
 
 ## 开发与测试
 

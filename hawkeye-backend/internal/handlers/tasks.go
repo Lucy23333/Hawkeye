@@ -58,7 +58,12 @@ func initialTasks(tx *sql.Tx, id int64, d rules.Decision, development bool, stat
 	} else if err := history(tx, id, "analysis", state, 0, reason); err != nil {
 		return err
 	}
-	if d.Status != "alert" {
+	if d.Notification != nil && (d.Notification.Action == "merged" || d.Notification.Action == "escalated") {
+		if err := history(tx, id, "incident", d.Notification.Action, 0, d.Notification.Peak); err != nil {
+			return err
+		}
+	}
+	if !d.Notify() {
 		return nil
 	}
 	if !development {
@@ -207,7 +212,7 @@ func (j task) run(p provider) error {
 			return j.finish("", "destination_changed")
 		}
 		var d rules.Decision
-		if json.Unmarshal(j.detail, &d) != nil || d.Status != "alert" || d.Simulation != "" {
+		if json.Unmarshal(j.detail, &d) != nil || !d.Notify() || d.Simulation != "" {
 			return j.finish("", "invalid_rule")
 		}
 		return j.finish("", sendRuleNotice(hook, j.id, j.device, j.at.Time, d.Reason))

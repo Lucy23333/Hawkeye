@@ -86,8 +86,11 @@ echo "Database reconciliation PASS"
 
 # Run mutable queue and authorization fixtures after all fixed-count assertions.
 export HAWKEYE_ACCESS_CONTROL=1
+export HAWKEYE_RULES_JSON
+HAWKEYE_RULES_JSON=$(cat "$src/tests/rules.json")
 ./hawkeye >server.log 2>&1 &
 server=$!
 curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
 node "$src/tests/browser-queue.cjs"
 python3 -B "$src/tests/access.py"
+node "$src/tests/incidents.cjs"

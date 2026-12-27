@@ -65,7 +65,12 @@ func captureTimes(d *rules.Decision, ms int64, now time.Time) {
 // Encode a fixed tuple, never multipart boundaries, filenames, client MIME
 // types, or the current schedule (which may change before the reply is retried).
 func payloadHash(r *http.Request, image []byte, ms int64, replay string) [32]byte {
-	fields, _ := json.Marshal([]any{ms, r.FormValue("capture_source"), r.FormValue("person_count"), replay, r.FormValue("simulate"), sha256.Sum256(image)})
+	tuple := []any{ms, r.FormValue("capture_source"), r.FormValue("person_count"), replay, r.FormValue("simulate"), sha256.Sum256(image)}
+	// Preserve the original byte-for-byte tuple for pre-upgrade receipts.
+	if obs := r.FormValue("observation"); obs != "" {
+		tuple = append(tuple, obs)
+	}
+	fields, _ := json.Marshal(tuple)
 	return sha256.Sum256(fields)
 }
 
@@ -112,7 +117,7 @@ func (v mobileReceipt) confirm(w http.ResponseWriter, tx *sql.Tx, device string,
 		http.Error(w, "Evidence unavailable", 503)
 		return
 	}
-	reply(w, map[string]any{"id": id, "filename": name, "rule": json.RawMessage(detail), "duplicate": true, "request_id": hex.EncodeToString(v.key)})
+	reply(w, map[string]any{"id": id, "filename": name, "rule": readRule(detail), "duplicate": true, "request_id": hex.EncodeToString(v.key)})
 }
 
 func (v mobileReceipt) link(tx *sql.Tx, device string, id int64, mobile, reliable bool) error {

@@ -1,3 +1,4 @@
+import {riskLabel,ruleSummary} from './incident.mjs'
 import {captureTime} from './health.mjs'
 import {shell,signOut} from './shell.mjs'
 import {removeCapture} from './remove.mjs'
@@ -78,15 +79,15 @@ function card(e){
  if(role!=='viewer'&&e.Filename)link.href=img.src='/uploads/'+encodeURIComponent(e.Filename)
  link.target='_blank';link.rel='noopener'
  img.alt='查看原图 #'+e.ID;img.loading='lazy'
- link.append(img,node('span',closed?'已关闭':d?.status==='alert'?'人员预警':'待复核',closed?'closed':d?.status))
+ link.append(img,node('span',closed?'已关闭':e.Status==='reviewing'?'复核中':d?.status==='review'?'待复核':riskLabel(d),closed?'closed':d?.status))
  const content=node('div','','content'),row=node('div','','row')
  row.append(node('strong',e.DeviceID),node('small','#'+e.ID+' · '+e.CaptureTime))
  const source=({manual:'手动',detector:'自动识别',legacy:'历史',replay:'回放'})[d?.source]||''
- let details=[source,captureTime(d)].filter(Boolean).join(' · ')
+ let details=[source,ruleSummary(d),captureTime(d)].filter(Boolean).join(' · ')
  if(e.Tags)try{const m=JSON.parse(e.Tags);if(m.ms!=null)details+=' · '+m.ms+' ms · '+(m.boxes||[]).length+' 个框'}catch{}
- const why=node('p',d?.reason||'历史抓拍 · 无规则记录')
+ const why=node('p',(e.Status==='reviewing'?riskLabel(d)+' · ':'')+(d?.reason||'历史抓拍 · 无规则记录'))
  const ai=(d?.simulation?'模拟 '+d.simulation+' · ':'')+(e.AIAnalysis||(e.AnalysisStatus==='failed'?(e.AnalysisError==='auth'?'凭证或权限异常':'分析不可用')+'，请人工复核':e.AnalysisStatus==='skipped'?'未调用云端 AI':'分析进度见时间线'))
- const foot=node('footer',''),ack=node('button',closed?'已关闭':'确认关闭'),history=node('button','时间线'),remove=node('button','删除','danger')
+ const foot=node('footer',''),ack=node('button',closed?'已关闭':'确认关闭'),history=node('button','复核与时间线'),remove=node('button','删除','danger')
  history.dataset.history=e.ID;ack.disabled=closed
  remove.insertAdjacentHTML('afterbegin',icon('clear'))
  ack.onclick=async()=>{
@@ -106,7 +107,10 @@ function card(e){
   }catch(err){tell(err.name==='TypeError'?'未确认删除，请刷新并检查连接':err.message)}
   finally{remove.disabled=false}
  }
- if(role!=='viewer')foot.append(history,ack)
+ if(role!=='viewer'){
+  foot.append(history)
+  if(!d?.policy?.merge_seconds && e.Status!=='reviewing')foot.append(ack)
+ }
  if(role==='admin')foot.append(remove)
  content.append(row,why,node('small',details),node('div',ai,'desc'),foot)
  if(role!=='viewer')wrap.append(link)
@@ -192,5 +196,6 @@ byId('stopWatch').onclick=()=>{
  fit?.disconnect();frame?.remove();frame=null;watch.hidden=true;refresh()
 }
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+document.addEventListener('hawkeye:reviewed',refresh)
 await import('./history.mjs')
 refresh()

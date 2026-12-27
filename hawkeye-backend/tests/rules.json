@@ -1,0 +1,12 @@
+[
+  {
+    "device_id": "RULE-CI",
+    "calibration": "lab-v1",
+    "base_level": "attention",
+    "merge_seconds": 60,
+    "rules": [
+      {"id":"door","min_people":1,"level":"warning","zone":[0.5,0,1,1]},
+      {"id":"exit","min_people":1,"level":"emergency","line":[0.5,0,0.5,1],"direction":"negative"}
+    ]
+  }
+]

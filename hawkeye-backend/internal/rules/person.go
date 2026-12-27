@@ -48,16 +48,24 @@ func (s Schedule) Armed(now time.Time) bool {
 }
 
 type Decision struct {
-	CapturedMS int64  `json:"captured_ms,omitempty"`
-	ReceivedMS int64  `json:"received_ms,omitempty"`
-	Delayed    bool   `json:"delayed,omitempty"`
-	ClockSkew  bool   `json:"clock_skew,omitempty"`
-	Source     string `json:"source"`
-	People     int    `json:"people"`
-	Window     string `json:"window"`
-	Status     string `json:"status"`
-	Reason     string `json:"reason"`
-	Simulation string `json:"simulation,omitempty"`
+	Schema       int           `json:"schema_version,omitempty"`
+	Observation  *Observation  `json:"observation,omitempty"`
+	Policy       *Policy       `json:"policy,omitempty"`
+	Version      string        `json:"rule_version,omitempty"`
+	Risk         string        `json:"risk_level,omitempty"`
+	Hits         []Hit         `json:"hits,omitempty"`
+	Incident     int64         `json:"incident_id,omitempty"`
+	Notification *Notification `json:"notification,omitempty"`
+	CapturedMS   int64         `json:"captured_ms,omitempty"`
+	ReceivedMS   int64         `json:"received_ms,omitempty"`
+	Delayed      bool          `json:"delayed,omitempty"`
+	ClockSkew    bool          `json:"clock_skew,omitempty"`
+	Source       string        `json:"source"`
+	People       *int          `json:"people"`
+	Window       string        `json:"window"`
+	Status       string        `json:"status"`
+	Reason       string        `json:"reason"`
+	Simulation   string        `json:"simulation,omitempty"`
 }
 
 // Missing metadata is unknown, not proof that the scene is empty.
@@ -76,7 +84,8 @@ func (s Schedule) Decide(now time.Time, source, count, replay string) (Decision,
 			}
 		}
 		d.Source = "replay"
-		d.People = len(r.Boxes)
+		n := len(r.Boxes)
+		d.People = &n
 	} else {
 		switch source {
 		case "manual":
@@ -90,13 +99,13 @@ func (s Schedule) Decide(now time.Time, source, count, replay string) (Decision,
 			if err != nil || n < 0 || n > 10000 {
 				return d, fmt.Errorf("invalid person_count")
 			}
-			d.People = n
+			d.People = &n
 		default:
 			return d, fmt.Errorf("unknown capture_source")
 		}
 	}
 	switch {
-	case d.People == 0:
+	case *d.People == 0:
 		d.Status = "clear"
 		d.Reason = "本帧无人员检测框"
 	case !s.Armed(now):
@@ -104,7 +113,7 @@ func (s Schedule) Decide(now time.Time, source, count, replay string) (Decision,
 		d.Reason = "不在布防时段"
 	default:
 		d.Status = "alert"
-		d.Reason = fmt.Sprintf("布防时段检测到 %d 人", d.People)
+		d.Reason = fmt.Sprintf("布防时段检测到 %d 人", *d.People)
 	}
 	return d, nil
 }

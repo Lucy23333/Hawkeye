@@ -125,7 +125,7 @@ test('Chrome reports frame and inference interruptions, pause, recovery and fina
   const html=(await read('templates/camera.html')).replace('{{if .}}{{.}}{{end}}','')
     .replace('<script type="module" src="/vision/camera.mjs"></script>','')
   const modules=new Map()
-  for(const name of ['camera','health','detection','outbox','camera-theme']){
+  for(const name of ['camera','health','detection','outbox','camera-theme','incident']){
     const path='vision/'+name+'.mjs'
     modules.set('/'+path,await read(path))
   }

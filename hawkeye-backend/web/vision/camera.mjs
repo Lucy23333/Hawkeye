@@ -1,3 +1,4 @@
+import {footPoint,observation,riskLabel} from './incident.mjs'
 import {outbox} from './outbox.mjs'
 import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
@@ -234,23 +235,26 @@ function trackFrames(run){
   }
 }
 
-function makeForm({kind,count,blob}) {
+function makeForm({kind,count,blob,observed}) {
   const live=kind==='stream'
   const form = new FormData()
   form.append('device_id',id)
   form.append('image',blob,live?'preview.jpg':'evidence.jpg')
   if (live) form.append('mode','stream')
   else form.append('capture_source',kind)
-  if (kind === 'detector') form.append('person_count',String(count))
+  if (kind === 'detector') {
+    form.append('person_count',String(count))
+    if(observed)form.append('observation',observed)
+  }
   return form
 }
 
-async function upload(run, image, kind, count) {
+async function upload(run, image, kind, count, observed) {
   const captured=Date.now()
   const live = kind === 'stream'
   const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
   if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
-  const item={kind,count,blob,captured,runID:run.id}
+  const item={kind,count,blob,captured,runID:run.id,observed}
   if (queue && !live) {
     await queue.enqueue(item)
     return
@@ -278,15 +282,19 @@ async function upload(run, image, kind, count) {
 function saved(run,result,manual){
     if (run && !manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
     const alert = result.rule.status === 'alert'
-    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
+    const rule=result.rule
+    if(run && !manual && run.episode && rule.observation?.episode_id===run.episode && rule.policy?.merge_seconds){
+      run.followUntil=run.began+rule.policy.merge_seconds*1000
+    }
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
 }
 
-async function capture(run, image, count) {
+async function capture(run, image, count, observed) {
   const manual = count === undefined
   if (manual) snap.disabled = true
   if (!manual) tell('检测到 '+count+' 人，正在保存抓拍…')
   try {
-    const result = await upload(run,image,manual?'manual':'detector',count)
+    const result = await upload(run,image,manual?'manual':'detector',count,observed)
     if (current !== run) return
     if (result) saved(run,result,manual)
   } catch (e) {
@@ -392,13 +400,14 @@ async function watch(run) {
         draw.strokeRect(left*image.width,top*image.height,(right-left)*image.width,(bottom-top)*image.height)
         draw.setLineDash([])
       }
-      let count = 0
+      const points=[]
       for (const b of boxes) {
         const inside = inZone(b,run.zone,dx,dy)
-        if (inside) count++
+        if (inside) points.push(footPoint(b,dx,dy))
         draw.strokeStyle = inside?'#73e6c7':'#93a4af'
         draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
       }
+      const count=points.length
       const trigger = run.presence.observe(count,lastFrame)
       run.lastResult=Date.now()
       state.textContent = '本机识别中'
@@ -411,7 +420,20 @@ async function watch(run) {
       } else {
         stats.textContent = p.occupied?'正在确认离场':boxes.length?'人员在区域外':'未检测到人员'
       }
-      if (trigger) capture(run,image,count)
+      if(trigger){
+        run.episode=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+        run.began=Date.now()
+        run.followUntil=0
+        run.high=count
+        run.additional=0
+      }
+      // Only an explicit server merge window enables follow-up evidence.
+      // Limit growth bursts and never associate positions across frames.
+      const growth=p.occupied && count>run.high && Date.now()<run.followUntil && run.additional<4
+      if(trigger||growth){
+        if(growth){run.high=count;run.additional++}
+        capture(run,image,count,observation(run.episode,points))
+      }
       await sleep(restMs(performance.now()-lastFrame,run.eco))
     }
   } catch (e) {

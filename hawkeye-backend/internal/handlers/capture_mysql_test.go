@@ -20,6 +20,7 @@ import (
 	"hawkeye/internal/config"
 	"hawkeye/internal/database"
 	"hawkeye/internal/models"
+	"hawkeye/internal/rules"
 	"hawkeye/internal/storage"
 	"hawkeye/internal/stream"
 )
@@ -82,6 +83,9 @@ func TestCaptureDelivery(t *testing.T) {
 	config.AppConfig = models.Config{DeviceKey: "fixture-key", DingWebhook: "https://fixture.invalid/notice", AIEndpoint: "https://fixture.invalid", AIKey: "fixture", AIModel: "fixture"}
 	t.Setenv("HAWKEYE_AI_MODE", "cloud")
 	t.Setenv("HAWKEYE_ARMED_HOURS", "always")
+	oldPolicies := policies
+	defer func() { policies = oldPolicies }()
+	t.Setenv("HAWKEYE_RULES_JSON", `[{"device_id":"TEST-C","calibration":"v1","merge_seconds":60,"rules":[{"id":"crowd","min_people":2,"level":"emergency"}]}]`)
 	must(ConfigureAlerts(false))
 	// No workers. Inspect queued work and broker writes before any external delivery.
 	ch := make(chan string, 32)
@@ -90,7 +94,7 @@ func TestCaptureDelivery(t *testing.T) {
 	var img bytes.Buffer
 	must(jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 160, 90)), nil))
 	at := time.Now().Add(-2 * time.Minute).UnixMilli()
-	send := func(device, key, people string) *httptest.ResponseRecorder {
+	send := func(device, key, people string, obs ...string) *httptest.ResponseRecorder {
 		var b bytes.Buffer
 		m := multipart.NewWriter(&b)
 		part, _ := m.CreateFormFile("image", "test.jpg")
@@ -98,6 +102,9 @@ func TestCaptureDelivery(t *testing.T) {
 		m.WriteField("device_id", device)
 		m.WriteField("capture_source", "detector")
 		m.WriteField("person_count", people)
+		if len(obs) > 0 {
+			m.WriteField("observation", obs[0])
+		}
 		if key != "" {
 			m.WriteField("request_id", strings.Repeat(key, 32))
 			m.WriteField("captured_ms", fmt.Sprint(at))
@@ -232,4 +239,47 @@ func TestCaptureDelivery(t *testing.T) {
 	if count("SELECT COUNT(*) FROM events") != 5 || len(ch) != 6 {
 		t.Fatal("legacy upload unavailable")
 	}
+
+	// Distinct captures arriving together should retain every receipt and image,
+	// but should not cause a burst of alerts or swallow a later escalation.
+	t.Setenv("HAWKEYE_CAPTURE_MODE", "on")
+	obs := `{"episode_id":"11111111111111111111111111111111","model":"test"}`
+	const keys = "0123456789"
+	for i := range responses {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); responses[i] = send("TEST-C", keys[i:i+1], "1", obs) }(i)
+	}
+	wg.Wait()
+	var incident int64
+	decisions := map[string]int{}
+	for _, w := range responses {
+		a := read(w)
+		var body struct{ Rule rules.Decision }
+		must(json.Unmarshal(w.Body.Bytes(), &body))
+		if incident == 0 {
+			incident = body.Rule.Incident
+		}
+		if a.Duplicate || incident != body.Rule.Incident {
+			t.Fatal("incorrect grouping", body.Rule)
+		}
+		decisions[body.Rule.Notification.Action]++
+	}
+	if decisions["initial"] != 1 || decisions["merged"] != 9 || len(ch) != 7 {
+		t.Fatal(decisions, len(ch))
+	}
+	if w := send("TEST-C", "0", "1", strings.Replace(obs, "test", "changed", 1)); w.Code != 409 {
+		t.Fatal("observation not bound to receipt", w.Code)
+	}
+	up := read(send("TEST-C", "a", "2", obs))
+	if !read(send("TEST-C", "a", "2", obs)).Duplicate {
+		t.Fatal("escalation retry")
+	}
+	read(send("TEST-C", "b", "1", obs))
+	if len(ch) != 8 || count("SELECT COUNT(*) FROM event_tasks t JOIN events e ON e.id=t.event_id WHERE e.device_id='TEST-C' AND t.kind='notice'") != 2 {
+		t.Fatal("expected initial and escalated notices only", len(ch))
+	}
+	if count(fmt.Sprintf("SELECT COUNT(*) FROM events WHERE "+incidentSQL+"=%d", incident)) != 12 || count(fmt.Sprintf("SELECT COUNT(*) FROM event_history WHERE event_id=%d AND state='escalated'", up.ID)) != 1 {
+		t.Fatal("missing evidence or escalation history")
+	}
+	t.Log("12 captures in one incident, 2 SSE alerts and 2 notice tasks")
 }

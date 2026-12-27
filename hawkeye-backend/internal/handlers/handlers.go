@@ -450,6 +450,10 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		stream.BroadcastPreview(deviceID, imgData)
 		return
 	}
+	if len(r.Form["observation"]) > 1 || decision.Evaluate(policies[deviceID], r.FormValue("observation")) != nil {
+		http.Error(w, "Invalid observation", 400)
+		return
+	}
 	captureTimes(&decision, request.captured, now)
 	if !numbered {
 		legacyUploads.Add(1)
@@ -504,8 +508,12 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 			state = "queued"
 		}
 	}
-	detail, _ := json.Marshal(decision)
-	result, err := tx.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, string(detail), reason, answer)
+	previous, review, err := previousAlert(tx, deviceID, decision)
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	result, err := tx.Exec("INSERT INTO events (filename,capture_time,device_id,analysis_status,tags,rule_detail,analysis_error,ai_analysis) VALUES (?,?,?,?,?,?,?,?)", n, now, deviceID, state, tags, nil, reason, answer)
 	if err != nil {
 		http.Error(w, "Event insert failed", 500)
 		log.Print("event insert failed")
@@ -513,6 +521,17 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	}
 
 	id, err := result.LastInsertId()
+	if err == nil {
+		decision.Group(id, previous)
+		if decision.Incident == id {
+			review = "open"
+		}
+		var detail []byte
+		detail, err = json.Marshal(decision)
+		if err == nil {
+			_, err = tx.Exec("UPDATE events SET rule_detail=?,status=? WHERE id=?", string(detail), review, id)
+		}
+	}
 	if err == nil {
 		err = initialTasks(tx, id, decision, development, state, reason, p)
 	}
@@ -534,7 +553,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	if state == "queued" {
 		wake(analysisWake)
 	}
-	if !development && decision.Status == "alert" {
+	if !development && decision.Notify() {
 		wake(noticeWake)
 	}
 
@@ -560,7 +579,9 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 	filter, args := s.scope("device_id")
 	query += filter
 	if r.URL.Query().Get("alerts") == "open" {
-		query += " AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'"
+		// One pending card per incident. The full list still shows every image.
+		query += " AND id IN (SELECT MAX(id) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AND COALESCE(status,'open')<>'closed'" + filter + " GROUP BY " + incidentSQL + ")"
+		args = append(args, args...)
 	}
 	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
 		query += " AND status=?"
@@ -596,7 +617,7 @@ func EventsAPIHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Event decode failed", 500)
 			return
 		}
-		e.Rule = rule
+		e.Rule = readRule(rule)
 		if s.role() == "viewer" {
 			e.Filename, e.Tags, e.AIAnalysis, e.AnalysisError = "", "", "", ""
 			var public struct {
@@ -888,12 +909,9 @@ func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	if !requireCSRF(w, r) {
 		return
 	}
-	var payload struct {
-		Filename string `json:"filename"`
-		Status   string `json:"status"`
-		Tags     string `json:"tags"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	var payload eventUpdate
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	if dec.Decode(&payload) != nil || dec.Decode(new(any)) != io.EOF {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
@@ -902,7 +920,7 @@ func EventsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource(r, "file", payload.Filename)
-	updateEvent(w, r, payload.Filename, payload.Status, payload.Tags)
+	updateEvent(w, r, payload)
 }
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {

@@ -1,3 +1,4 @@
+import {riskLabel,ruleSummary} from './incident.mjs'
 // Authenticated workbench and admin dashboard share a single, offline UI.
 const el = tag => document.createElement(tag)
 const style=el('style')
@@ -10,6 +11,13 @@ style.textContent=`
 .he-link{border:1px solid #395665;border-radius:6px;color:#9ee7d9;padding:5px 10px;margin:5px 5px 5px 0;background:#132635;cursor:pointer;font:13px system-ui}
 #he-log{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(92vw,480px);max-height:80vh;overflow:auto;padding:22px;border:1px solid #456373;border-radius:16px;background:#11232e;color:#eaf2f5;font:15px/1.6 system-ui}
 #he-log::backdrop{background:#03101abf}
+#he-log .he-review{margin:12px 0;padding:14px;border-radius:10px;background:#1b3444;overflow-wrap:anywhere}
+#he-log .he-review details{margin:8px 0;font-size:14px}
+#he-log .he-review summary{cursor:pointer;color:#87e6d5}
+#he-log .he-review a{display:inline-block;text-decoration:none}
+#he-log .he-review p{margin:6px 0;color:#d4e0ea}
+#he-log .he-review .he-link{padding:9px 12px;margin:8px 5px 0 0}
+#he-log .he-review button:disabled{opacity:.55;cursor:default}
 #he-log h2{font:600 19px/1.5 system-ui;margin:4px 0 12px}
 #he-log ol{padding:0;list-style:none}
 #he-log li{border-left:2px solid #72d1bf;padding:4px 14px;margin:12px 0;overflow-wrap:anywhere}
@@ -28,13 +36,82 @@ const dialog=el('dialog')
 dialog.id='he-log'
 dialog.setAttribute('aria-label','事件处置时间线')
 document.body.append(dialog)
-const names={event:'事件',rule:'规则',notice:'通知',analysis:'分析',admin:'管理端',received:'服务器接收',alert:'人员预警',clear:'空场',review:'人工复核',unarmed:'未布防',skipped:'跳过',queued:'排队',processing:'执行中',failed:'失败',done:'完成',interrupted:'上次执行中断',closed:'已关闭',open:'待处理',retry:'手动重试分析',tagged:'更新标签'}
-const reasons={invalid_rule:'规则或接收时间异常',disabled:'未开启',attempt_limit:'达到尝试上限',network:'网络异常',timeout:'请求超时',rate_limit:'请求受限',upstream:'上游服务异常',auth:'凭证或权限异常',invalid_endpoint:'服务地址异常',not_configured:'配置不完整',invalid_response:'回执无效',request_rejected:'请求被拒',image_unavailable:'证据不可用',destination_changed:'目标已更改',lease_expired:'处理期限已过',model_or_endpoint:'模型或服务地址异常'}
+const names={operator:'值守员',incident:'事件',reviewing:'复核中',record:'普通记录',confirmed:'有效',uncertain:'无法判断',false_positive:'误报',merged:'已合并',escalated:'风险升级',event:'事件',rule:'规则',notice:'通知',analysis:'分析',admin:'管理端',received:'服务器接收',alert:'人员预警',clear:'空场',review:'人工复核',unarmed:'未布防',skipped:'跳过',queued:'排队',processing:'执行中',failed:'失败',done:'完成',interrupted:'上次执行中断',closed:'已关闭',open:'待处理',retry:'手动重试分析',tagged:'更新标签'}
+const reasons={attention:'关注',warning:'警告',emergency:'紧急',invalid_rule:'规则或接收时间异常',disabled:'未开启',attempt_limit:'达到尝试上限',network:'网络异常',timeout:'请求超时',rate_limit:'请求受限',upstream:'上游服务异常',auth:'凭证或权限异常',invalid_endpoint:'服务地址异常',not_configured:'配置不完整',invalid_response:'回执无效',request_rejected:'请求被拒',image_unavailable:'证据不可用',destination_changed:'目标已更改',lease_expired:'处理期限已过',model_or_endpoint:'模型或服务地址异常'}
 async function get(path){
  const response=await fetch(path,{cache:'no-store'})
  if(!response.ok||response.redirected)throw Error('请检查登录与服务状态')
  return response.json()
 }
+function reviewPanel(data,current){
+ const panel=el('section')
+ panel.className='he-review'
+ const rule=data.rule, ids=data.members||[data.id]
+ const summary=ruleSummary(rule)
+ if(summary)panel.append(text('strong',riskLabel(rule)+' · '+summary))
+ if(rule?.rule_version){
+  const details=el('details')
+  details.append(text('summary','查看判定依据'))
+  details.append(text('small','版本 '+rule.rule_version,'he-note'))
+  const inputs=['布防 '+rule.window,rule.policy?.calibration?'标定 '+rule.policy.calibration:'',rule.observation?.model?'模型 '+rule.observation.model:'']
+  details.append(text('div',inputs.filter(Boolean).join(' · ')))
+  for(const hit of rule.hits||[]){
+   const def=rule.policy?.rules?.find(r=>r.id===hit.id)
+   const bounds=def?.zone?'区域 '+def.zone.join(', '):def?.line?'警戒线 '+def.line.join(', ')+' · '+({positive:'正向',negative:'反向',both:'双向'})[def.direction]:''
+   details.append(text('div',hit.id+' · '+riskLabel({risk_level:hit.level})+' · '+hit.count+' 人 / 阈值 '+(def?.min_people||1)+' 人'))
+   if(bounds)details.append(text('small',bounds,'he-note'))
+  }
+  panel.append(details)
+ }
+ if(data.filename){
+  const photo=text('a','查看抓拍 #'+data.id+' 原图','he-link')
+  photo.href='/uploads/'+encodeURIComponent(data.filename)
+  photo.target='_blank'
+  photo.rel='noopener'
+  panel.append(photo)
+ }
+ if(rule?.reason)panel.append(text('p',rule.reason))
+ if(ids.length>1){
+  panel.append(text('small','同一事件共 '+ids.length+' 张抓拍，复核结论将应用到全部。','he-note'))
+  for(const id of ids){
+   const jump=text('button','#'+id,'he-link')
+   jump.disabled=id===data.id
+   jump.onclick=()=>timeline(id)
+   panel.append(jump)
+  }
+ }
+ if(!data.filename)return panel
+ const controls=el('div'),message=text('div','','he-note')
+ message.setAttribute('role','status')
+ function action(label,status,verdict){
+  const button=text('button',label,'he-link')
+  button.onclick=async()=>{
+   if(current!==latest)return
+   for(const b of controls.children)b.disabled=true
+   const csrf=document.cookie.split('; ').find(c=>c.startsWith('csrf='))?.slice(5)
+   try{
+    const r=await fetch('/api/events/update',{method:'POST',
+     headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},
+     body:JSON.stringify({filename:data.filename,status,verdict,expected_status:data.status,expected_latest:ids.at(-1)})})
+    if(r.status===409)throw Error('处置状态或证据已更新，请刷新进度后重新核对。')
+    if(!r.ok||r.redirected||(await r.json()).status!=='ok')throw Error('复核未确认，请检查登录状态并刷新进度。')
+    document.dispatchEvent(new Event('hawkeye:reviewed'))
+    document.dispatchEvent(new Event('hawkeye:refresh'))
+    if(current===latest&&dialog.open)timeline(data.id)
+   }catch(e){message.textContent=e.message}
+  }
+  controls.append(button)
+ }
+ if(data.status==='closed')action('重新打开','open')
+ else if(data.status==='reviewing'){
+  action('有效并关闭','closed','confirmed')
+  action('误报并关闭','closed','false_positive')
+  action('无法判断并关闭','closed','uncertain')
+ }else action('开始复核','reviewing')
+ panel.append(controls,message)
+ return panel
+}
+
 let latest=0
 async function timeline(id){
  const current=++latest
@@ -50,6 +127,7 @@ async function timeline(id){
   const data=await get('/api/events/history?id='+encodeURIComponent(id))
   if(current!==latest)return
   info.textContent=(names[data.status]||data.status)+' · 北京时间 · 按写入顺序'
+  dialog.append(reviewPanel(data,current))
   const list=el('ol')
   for(const entry of data.steps){
    const {Kind:k,State:s,Reason:r,Attempt:n}=entry
@@ -62,7 +140,7 @@ async function timeline(id){
    list.append(line)
   }
   if(!data.steps.some(x=>x.Kind==='rule'))list.append(text('li','旧事件没有完整的早期处置记录。'))
-  dialog.insertBefore(list,close)
+  dialog.append(list)
  }catch(e){if(current===latest)info.textContent=e.message}
 }
 document.addEventListener('click',e=>{

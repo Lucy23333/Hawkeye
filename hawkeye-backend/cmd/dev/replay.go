@@ -257,7 +257,7 @@ func play(path string, speed float64, check bool, simulate string) error {
 			return fmt.Errorf("event %d mismatch", ack.ID)
 		}
 		var rule rules.Decision
-		if json.Unmarshal(e.Rule, &rule) != nil || rule.Source != "replay" || rule.People != len(f.Boxes) || rule.Simulation != simulate || rule.Reason == "" {
+		if json.Unmarshal(e.Rule, &rule) != nil || rule.Source != "replay" || rule.People == nil || *rule.People != len(f.Boxes) || rule.Simulation != simulate || rule.Reason == "" {
 			return fmt.Errorf("invalid rule receipt for event %d", e.ID)
 		}
 		if rule.Window == "always" && (rule.Status == "alert") != (len(f.Boxes) > 0) {

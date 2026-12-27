@@ -30,6 +30,7 @@ hawkeye-backend/uploads/
 /doc/
 /docs/*
 !/docs/operations.md
+!/docs/event-rules.md
 !/docs/linux-deployment.md
 /scripts/windows-*
 /scripts/test-windows-*

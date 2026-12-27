@@ -16,11 +16,16 @@ import (
 
 // Only changed during startup, before any workers and listeners start.
 var schedule rules.Schedule
+var policies map[string]*rules.Policy
 var cloudEnabled bool
 
 func ConfigureAlerts(development bool) error {
 	var err error
 	schedule, err = rules.ParseSchedule(os.Getenv("HAWKEYE_ARMED_HOURS"))
+	if err != nil {
+		return err
+	}
+	policies, err = rules.ParsePolicies(os.Getenv("HAWKEYE_RULES_JSON"))
 	if err != nil {
 		return err
 	}
@@ -41,11 +46,11 @@ func ConfigureAlerts(development bool) error {
 // Called once after the event and its rule decision have been committed.
 // Analysis completion and manual retries never invoke the notification path.
 func publishAlert(id int64, device, filename string, at time.Time, d rules.Decision, development bool) {
-	if d.Status != "alert" {
+	if !d.Notify() {
 		return
 	}
 	data, _ := json.Marshal(map[string]any{
-		"type": "ALERT", "event_id": id, "device_id": device, "time": at.Format("15:04:05"),
+		"type": "ALERT", "event_id": id, "incident_id": d.Incident, "risk_level": d.Risk, "device_id": device, "time": at.Format("15:04:05"),
 		"content": d.Reason, "image": "/uploads/" + filename, "keyword": "person", "rule": d,
 	})
 	stream.AlertBroker.Broadcast(string(data))

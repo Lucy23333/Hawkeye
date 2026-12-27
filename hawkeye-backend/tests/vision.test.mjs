@@ -192,3 +192,15 @@ test('server heartbeat remains authoritative when the desk clock is ahead',async
     assert.match(text,/本机待传 2 张 · 最早/)
   }
 })
+
+import {footPoint,observation,ruleSummary} from '../web/vision/incident.mjs'
+test('browser evidence removes detector padding and never invents a prior track',()=>{
+ const pt=footPoint({x:280,y:200,w:80,h:120},0,80)
+ assert.deepEqual(pt,{x:.5,y:.5})
+ assert.deepEqual(footPoint({x:290,y:440,w:60,h:100},140,0),{x:.5,y:.8438})
+ const episode='b'.repeat(32)
+ assert.deepEqual(JSON.parse(observation(episode,[pt])),{episode_id:episode,model:'yolov8n-web-v1',points:[pt]})
+ assert.equal(JSON.parse(observation(episode,Array(65).fill(pt))).points,undefined)
+ assert.match(ruleSummary({source:'manual',people:null}),/人数未知/)
+ assert.match(ruleSummary({source:'detector',people:0}),/0 人/)
+})

@@ -210,7 +210,7 @@
             return card
         }
 
-        let deviceHealth, captureTime
+        let deviceHealth, captureTime, incident
         function refreshCard(card,dev) {
             const tag = card.querySelector('.live-tag')
             const img = card.querySelector('img')
@@ -295,13 +295,14 @@
                         <a href="/uploads/${encodeURIComponent(e.Filename || '')}" target="_blank"><img src="/uploads/${encodeURIComponent(e.Filename || '')}" class="event-img"></a>
                         <div class="event-content">
                             <strong>${escapeHTML(e.DeviceID || '')}</strong>
-                            <small>#${Number(e.ID)} · ${escapeHTML(e.CaptureTime || '')} · ${e.Status==='closed'?'已关闭':'未关闭'}</small>
+                            <small>#${Number(e.ID)} · ${escapeHTML(e.CaptureTime || '')} · ${incident.statuses[e.Status]||'未关闭'}</small>
+                            <small>${escapeHTML(incident.riskLabel(e.Rule))} · ${escapeHTML(incident.ruleSummary(e.Rule))}</small>
                             <div>${escapeHTML(e.Rule?.reason || '历史记录')} · ${escapeHTML(e.AIAnalysis || (e.AnalysisStatus==='skipped'?'未调用 AI':e.AnalysisStatus==='failed'?'分析失败，待复核':'分析中'))}</div>
                             ${e.Rule?.captured_ms?'<small>'+escapeHTML(captureTime(e.Rule))+'</small>':''}
                             ${e.Tags?'<small>'+escapeHTML(e.Tags)+'</small>':''}
-                            <button class="he-link" data-history="${Number(e.ID)}">时间线</button>
+                            <button class="he-link" data-history="${Number(e.ID)}">复核与时间线</button>
                             ${!development && !remote && !e.AIAnalysis && ['failed','skipped'].includes(e.AnalysisStatus) ? `<button class="btn-analyze" data-filename="${escapeAttr(e.Filename || '')}">重新分析</button>` : ''}
-                            ${e.Status !== 'closed' ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">确认关闭</button>` : ''}
+                            ${e.Status !== 'closed' && e.Status !== 'reviewing' && !e.Rule?.policy?.merge_seconds ? `<button class="btn-analyze btn-ack" data-filename="${escapeAttr(e.Filename || '')}">确认关闭</button>` : ''}
                         </div>
                         <button class="event-delete">删除抓拍</button>
                     </div>`
@@ -411,6 +412,9 @@
     <script type="module">
         import {shell,signOut} from '/vision/shell.mjs'
         import * as health from '/vision/health.mjs'
+        import * as incidentUI from '/vision/incident.mjs'
+        incident=incidentUI
+        document.addEventListener('hawkeye:reviewed',fetchEvents)
         deviceHealth=health.deviceHealth
         captureTime=health.captureTime
         document.getElementById('logout').onclick=signOut
