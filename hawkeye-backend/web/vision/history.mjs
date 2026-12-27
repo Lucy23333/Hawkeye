@@ -109,10 +109,12 @@ function reviewPanel(data,current){
    if(candidate.crowd){
     const frames=candidate.crowd
     details.append(text('div','可见人数采样 '+frames.length+' 帧 · 跨度 '+(frames.at(-1).ms-frames[0].ms)+' ms'))
+    if(candidate.frame)details.append(text('div','聚集画幅 '+candidate.frame.join(' × ')))
    }
   }
   const inputs=['布防 '+rule.window,rule.policy?.calibration?'标定 '+rule.policy.calibration:'',rule.observation?.model?'模型 '+rule.observation.model:'']
   details.append(text('div',inputs.filter(Boolean).join(' · ')))
+  if(rule.policy?.behavior_frame)details.append(text('div','行为标定画幅 '+rule.policy.behavior_frame.join(' × ')))
   for(const hit of rule.hits||[]){
    const def=rule.policy?.rules?.find(r=>r.id===hit.id)
    const bounds=def?.zone?'区域 '+def.zone.join(', '):def?.line?'警戒线 '+def.line.join(', ')+' · '+({positive:'正向',negative:'反向',both:'双向'})[def.direction]:''

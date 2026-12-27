@@ -101,7 +101,10 @@ func renderCamera(w http.ResponseWriter, id, mobile string) {
 			}
 		}
 		if len(active) > 0 {
-			raw, _ := json.Marshal(map[string]any{"version": p.Version(schedule.Window()), "rules": active})
+			raw, _ := json.Marshal(map[string]any{
+				"version": p.Version(schedule.Window()), "rules": active,
+				"calibration": p.Calibration, "behavior_frame": p.BehaviorFrame,
+			})
 			data.Behavior = string(raw)
 		}
 	}

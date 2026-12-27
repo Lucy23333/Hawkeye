@@ -18,7 +18,8 @@ const base='http://127.0.0.1:18081'
   await page.addInitScript(()=>{
    navigator.mediaDevices.getUserMedia=async()=>{
     const c=document.createElement('canvas')
-    c.width=960;c.height=540
+    window.sourceCanvas=c
+    c.width=window.frameWidth||960;c.height=c.width*9/16
     setInterval(()=>c.getContext('2d').fillRect(0,0,c.width,c.height),50)
     return c.captureStream(20)
    }
@@ -105,8 +106,14 @@ const base='http://127.0.0.1:18081'
   await page.locator('#behavior').check()
   assert.ok(await page.locator('#zone').isHidden())
   assert.match(await page.locator('#rule').innerText(),/逆行/)
+  assert.match(await page.locator('#rule').innerText(),/lab-v2 · 1280 × 720/)
   await page.locator('#rate').selectOption('5')
-  await page.evaluate(()=>{window.targets=[250]})
+  await start.click()
+  await page.getByText(/画幅 960 × 540 与标定 1280 × 720 不符/).waitFor()
+  assert.ok(await page.locator('#snap').isEnabled())
+  assert.equal(await page.evaluate(()=>window.inferences||0),0)
+  await start.click()
+  await page.evaluate(()=>{window.frameWidth=1280;window.targets=[250]})
   await start.click()
   await page.waitForFunction(()=>window.inferences>=3)
   await page.evaluate(()=>{window.targets=[310]})
@@ -114,8 +121,11 @@ const base='http://127.0.0.1:18081'
   await page.evaluate(()=>{window.targets=[310,60]})
   await page.waitForFunction(()=>document.querySelector('#sync').textContent.includes('待传 3 张'))
   assert.equal((await eventsForDevice()).length,0)
+  await page.evaluate(()=>{window.sourceCanvas.width=720;window.sourceCanvas.height=1280})
+  await page.getByText(/画幅 720 × 1280 与标定 1280 × 720 不符/).waitFor()
   await page.evaluate(()=>{window.connected=true;window.dispatchEvent(new Event('online'))})
   await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('3 张'))
+  assert.match(await page.locator('#stats').innerText(),/仅可手动抓拍/)
   await start.click()
   const behaviorRows=(await eventsForDevice()).reverse()
   assert.equal(behaviorRows.length,3)
@@ -124,11 +134,14 @@ const base='http://127.0.0.1:18081'
   assert.deepEqual(behaviorRows.map(e=>e.Rule.risk_level),['warning','attention','warning'])
   assert.ok(behaviorRows.every(e=>e.Rule.rule_version===e.Rule.observation.behavior.version))
   assert.ok(behaviorRows[2].Rule.observation.behavior.crowd.length>=2)
+  assert.deepEqual(behaviorRows[2].Rule.observation.behavior.frame,[1280,720])
   assert.ok(!behaviorRows[2].Rule.observation.track)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   await page.goto(base+'/app')
   await page.locator('[data-history="'+behaviorRows[0].ID+'"]').click()
   await page.locator('#he-log').getByText(/逆行 · 正侧 → 负侧/).first().waitFor()
+  await page.locator('#he-log summary').filter({hasText:'查看判定依据'}).click()
+  await page.locator('#he-log').getByText('行为标定画幅 1280 × 720').waitFor()
   await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
   await page.locator('.he-track line').first().waitFor({state:'attached'})
   assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))

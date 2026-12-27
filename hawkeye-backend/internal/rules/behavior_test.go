@@ -56,7 +56,7 @@ func TestBehaviorEvidence(t *testing.T) {
 	}
 	track := func(xs ...float64) Observation {
 		zero, index, y, other := int64(0), 0, .5, .9
-		tr := &TrackEvidence{ID: 7, Session: episode, Index: &index, Width: 640, Height: 480, Required: 2, Dwell: &zero}
+		tr := &TrackEvidence{ID: 7, Session: episode, Index: &index, Width: 1280, Height: 720, Required: 2, Dwell: &zero}
 		for i, x := range xs {
 			ms := int64(i * 500)
 			tr.Samples = append(tr.Samples, TrackSample{Seq: int64(i + 1), MS: &ms, Box: []float64{x - .05, .1, x + .05, .5}, Score: .8})
@@ -85,6 +85,13 @@ func TestBehaviorEvidence(t *testing.T) {
 		}
 	}
 	o := track(.4, .6)
+	o.Track.Width, o.Track.Height = 720, 1280
+	if d := evaluate(o, false); d.Notify() || !strings.Contains(d.Reason, "画幅与标定不符") {
+		t.Error(d)
+	}
+	o.Behavior.Frame = []int{1280, 720}
+	evaluate(o, true)
+	o = track(.4, .6)
 	o.Behavior.Version = strings.Repeat("0", 64)
 	if d := evaluate(o, false); d.Notify() || !strings.Contains(d.Reason, "配置已变更") {
 		t.Error(d)
@@ -101,6 +108,15 @@ func TestBehaviorEvidence(t *testing.T) {
 	a, b := int64(0), int64(1000)
 	o.Behavior = &Candidate{Version: version, IDs: []string{"gather"}, Crowd: []Scene{
 		{MS: &a, Feet: [][]float64{{.3, .6}, {.8, .6}}}, {MS: &b, Feet: [][]float64{{.6, .5}, {.9, .5}}}}}
+	for _, frame := range [][]int{nil, {720, 1280}, {640, 360}} {
+		o.Behavior.Frame = frame
+		if d := evaluate(o, false); d.Notify() || !strings.Contains(d.Reason, "画幅与标定不符") {
+			t.Error(d)
+		}
+	}
+	o.Behavior.Frame = []int{1280}
+	evaluate(o, true)
+	o.Behavior.Frame = []int{1280, 720}
 	if d := evaluate(o, false); d.Risk != "warning" || !strings.Contains(d.Reason, "可见至少 2 人") {
 		t.Error(d)
 	}
@@ -117,9 +133,25 @@ func TestBehaviorEvidence(t *testing.T) {
 	evaluate(o, true)
 	o.Behavior.Crowd[1].Feet[0][0] = .9
 	evaluate(o, true)
+
+	// Unrestricted devices still accept older crowd captures without dimensions.
+	p.BehaviorFrame = nil
+	o.Behavior.Crowd[1].Feet[0][0] = .6
+	o.Behavior.Crowd[0].Feet[0][0] = .3
+	o.Behavior.Frame = nil
+	o.Behavior.Version = p.Version(s.Window())
+	if o.Behavior.Version == version || !evaluate(o, false).Notify() {
+		t.Fatal("optional frame compatibility or version check failed")
+	}
 }
 
 func TestBehaviorConfiguration(t *testing.T) {
+	for _, size := range []string{"[]", "[0,1]", "[1]", "[2,3,4]", "[32769,10]", "[1.5,2]"} {
+		raw := `[{"device_id":"TEST","calibration":"v1","behavior_frame":` + size + `,"rules":[{"id":"d","behavior":"dwell","zone":[0,0,1,1],"min_people":1,"level":"warning"}]}]`
+		if _, err := ParsePolicies(raw); err == nil {
+			t.Fatal("invalid frame accepted", size)
+		}
+	}
 	for _, bad := range []Rule{
 		{Behavior: "unknown"}, {Hold: 1}, {Behavior: "cross", Min: 1}, {Behavior: "dwell", Min: 1, Zone: []float64{0, 0, .02, 1}},
 		{Behavior: "loiter", Min: 1, Zone: []float64{0, 0, 1, 1}, Hold: 3999},

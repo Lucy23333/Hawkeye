@@ -187,7 +187,7 @@ test('server heartbeat remains authoritative when the desk clock is ahead',async
   const {deviceHealth}=await import('../web/vision/health.mjs')
   const report={heartbeat_ms:Date.now()-300000,queue_length:2,oldest_ms:1000}
   for(const [state,label] of Object.entries({starting:'启动中',active:'正在识别',stalled:'画面中断',
-    inference_stale:'推理中断',degraded:'推理失败',paused:'后台暂停',offline:'心跳中断'})){
+    inference_stale:'推理中断',degraded:'自动识别不可用',paused:'后台暂停',offline:'心跳中断'})){
     const text=deviceHealth({...report,state})
     assert.ok(text.startsWith(label),text)
     assert.match(text,/本机待传 2 张 · 最早/)
@@ -326,6 +326,55 @@ import {Behavior} from '../web/vision/behavior.mjs'
 const version='c'.repeat(64),zone=[0,0,1,1]
 const monitor=(...rules)=>new Tracker({behavior:new Behavior({version,rules})})
 const gate={id:'gate',behavior:'cross',line:[.5,.2,.5,.8],direction:'both'}
+
+test('same eight returns at 1, 2, 5 and 10 Hz preserve direction and loiter timing',()=>{
+  for(const hz of [1,2,5,10]){
+    const t=monitor(gate,{...gate,id:'wrong',direction:'negative'},
+      {id:'walk',behavior:'loiter',zone,hold_ms:4000})
+    const hits={gate:[],wrong:[],walk:[]}
+    for(let i=0;i<=8*hz;i++){
+      const ms=i*1000/hz,x=280+80*(1-Math.abs(i/hz%2-1))
+      const {visible,events}=sample(t,ms,person(x))
+      assert.deepEqual(visible.map(v=>v.id),[1],hz+' Hz at '+ms)
+      for(const {behavior} of events)for(const id of behavior.ids)hits[id].push(ms)
+    }
+    const crossings=Array.from({length:8},(_,i)=>1000*i+Math.ceil(.62*hz)*1000/hz)
+    assert.deepEqual(hits,{gate:crossings,wrong:crossings.filter((_,i)=>i%2===0),walk:[4000]})
+  }
+})
+
+test('return matching does not bridge uncertain, distant or interrupted detections',()=>{
+  for(const extra of [person(550),person(550,.3),null]){
+    const t=monitor(gate)
+    sample(t,0,person(280))
+    sample(t,1000,person(360))
+    const result=extra?sample(t,2000,person(280),extra):sample(t,2000,person(310))
+    assert.notEqual(result.visible[0].id,1)
+    assert.deepEqual(result.events,[])
+  }
+  for(const gap of [1501,3001]){
+    const t=monitor(gate)
+    sample(t,0,person(280))
+    sample(t,1000,person(360))
+    assert.deepEqual(sample(t,1000+gap,person(280)).events,[])
+  }
+})
+
+test('dwell, crowd recovery and negative controls use elapsed time at all camera rates',()=>{
+  for(const hz of [1,2,5,10]){
+    const t=monitor({id:'stay',behavior:'dwell',zone:[.5,0,1,1],hold_ms:8000},
+      {id:'group',behavior:'crowd',zone,min_people:2,hold_ms:4000},
+      {id:'walk',behavior:'loiter',zone,hold_ms:4000},gate)
+    const hits=[]
+    for(let i=0;i<=14*hz;i++){
+      const ms=i*1000/hz,boxes=[person(500+(i%2?5:-5))]
+      if(ms<5000||ms>=8000)boxes.push(person(80+ms/100))
+      const {events}=sample(t,ms,...boxes)
+      for(const {behavior} of events)hits.push([ms,behavior.ids])
+    }
+    assert.deepEqual(hits,[[4000,['group']],[8000,['stay']],[12000,['group']]])
+  }
+})
 
 test('behavior dwell: distinct clocks, edge chatter, sustained exit and re-entry',()=>{
   const t=monitor({id:'door',behavior:'dwell',zone:[.5,0,1,1],hold_ms:1000})

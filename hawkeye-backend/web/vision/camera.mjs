@@ -370,6 +370,7 @@ function trackSample(run,draw,image,scale,sample){
   if(overflow)labels.push('跟踪容量已满，可能漏报')
   stats.textContent=[...labels,...lost.map(id=>'#'+id+' 暂时丢失')].join(' · ')||'未检测到范围内人员'
   for(const {track,behavior} of [...events,...alerts.map(track=>({track}))]){
+    if(behavior?.crowd&&profile.behavior_frame)behavior.frame=[sample.width,sample.height]
     const observed=observation(randomID(),points,track&&{session_id:run.session,...track},behavior)
     capture(run,image,points.length,observed,run.lastSample)
   }
@@ -403,6 +404,11 @@ async function watch(run) {
       sampled = run.frames
       run.lastSample=run.lastFrame
       const ms=run.frameTime,width=video.videoWidth,height=video.videoHeight
+      const expected=run.tracker?.behavior&&profile.behavior_frame
+      if(expected&&(expected[0]!==width||expected[1]!==height)){
+        run.frameError='画幅 '+width+' × '+height+' 与标定 '+expected.join(' × ')+' 不符'
+        throw Error(run.frameError)
+      }
       lastFrame = performance.now()
       const revision = run.revision
       const image = frame(1280,source)
@@ -438,6 +444,7 @@ async function watch(run) {
       state.textContent = '本机识别中'
       timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       if(run.tracker){
+        if(run.tracker.behavior)timing.textContent+=' · '+width+' × '+height
         const interval=ms-run.tracker.ms
         if(interval>0&&interval<=3000)timing.textContent+=' · 采样间隔 '+interval+' 毫秒'
         trackSample(run,draw,image,scale,{seq:sampled,ms,width,height,boxes:[...boxes,...weak],dx,dy})
@@ -485,8 +492,9 @@ async function watch(run) {
     run.detector?.close()
     overlay.width = 0
     state.textContent = '自动识别不可用'
-    stats.textContent = '仅可手动抓拍'
-    tell(e.message+'。请停止后重试，或检查浏览器 WebAssembly 支持。',true)
+    stats.textContent = (run.frameError?run.frameError+'，':'')+'仅可手动抓拍'
+    tell(run.frameError?'请停止采集，核对机位、方向和分辨率后重新启动。':
+      e.message+'。请停止后重试，或检查浏览器 WebAssembly 支持。',true)
   }
 }
 
@@ -533,8 +541,9 @@ start.onclick = async () => {
   start.textContent = '停止'
   state.textContent = '请求摄像头权限'
   try {
+    const [width,height]=(usesBehavior()&&profile.behavior_frame)||[1280,720]
     const stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{
-      facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}
+      facingMode:{ideal:'environment'},width:{ideal:width},height:{ideal:height}
     }})
     if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
     run.stream = stream
@@ -579,7 +588,8 @@ function describe() {
       if(r.line)return r.direction==='both'?'双向越线':'逆行（'+(r.direction==='positive'?'负侧到正侧':'正侧到负侧')+'）'
       return names[r.behavior]+(r.min_people>1?' ≥ '+r.min_people+' 人':'')+' '+(r.hold_ms||0)/1000+' 秒'
     })
-    el('rule').textContent='全画面跟踪，按设备标定抓拍。'+rules.join('、')+'。仅统计可见人员，提醒需人工复核。'
+    const size=profile.behavior_frame?' · '+profile.behavior_frame.join(' × '):' · 未限定画幅'
+    el('rule').textContent='标定 '+profile.calibration+size+'。全画面跟踪，每秒最多 '+(eco.checked?1:rate.value)+' 帧。'+rules.join('、')+'。仅统计可见人员，提醒需人工复核。'
     return
   }
   if(auto.checked&&tracking.checked){
@@ -609,7 +619,7 @@ document.addEventListener('visibilitychange',()=>{
   if (document.hidden) state.textContent = '后台暂停'
   else {
     current.waitingSince=current.readyAt=Date.now()
-    state.textContent = !auto.checked?'手动模式':stats.textContent==='仅可手动抓拍'?'自动识别不可用':'等待新画面'
+    state.textContent = !auto.checked?'手动模式':current.failed?'自动识别不可用':'等待新画面'
     video.play().catch(()=>tell('请停止后重新启动相机。',true))
   }
 })

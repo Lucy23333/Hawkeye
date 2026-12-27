@@ -49,6 +49,18 @@ function associate(tracks,candidates,ms){
   }
 }
 
+// At low rates a turn can put a lone target back at its penultimate
+// position, far from its velocity prediction. Require both a short step
+// from the last box and a close return to an observed high-score box.
+function matchReturn(t,c,ms){
+  const previous=t.samples.at(-2)
+  if(t.match||!previous||ms-t.last>1500)return
+  const stationary={...t,vx:0,vy:0}
+  if(cost(stationary,c.box,ms)>1||cost({...stationary,box:previous.box},c.box,ms)>.25)return
+  t.match=c
+  c.track=t
+}
+
 export class Tracker {
   tracks=[]
   next=1
@@ -98,6 +110,9 @@ export class Tracker {
     }
     for(const t of this.tracks)t.match=null
     associate(this.tracks,strong,ms)
+    if(this.behavior&&this.tracks.length===1&&strong.length===1&&!weak.length){
+      matchReturn(this.tracks[0],strong[0],ms)
+    }
     associate(this.tracks.filter(t=>!t.match),weak,ms)
     const lost=[],departed=[]
     this.tracks=this.tracks.filter(t=>{

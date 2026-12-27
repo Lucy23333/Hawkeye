@@ -13,6 +13,7 @@ type Candidate struct {
 	Version string   `json:"version"`
 	IDs     []string `json:"ids"`
 	Crowd   []Scene  `json:"crowd,omitempty"`
+	Frame   []int    `json:"frame,omitempty"` // Crowd only. Tracks already carry source dimensions.
 }
 
 type Scene struct {
@@ -21,6 +22,20 @@ type Scene struct {
 }
 
 var versionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func validFrame(size []int) bool {
+	return len(size) == 2 && size[0] >= 1 && size[0] <= 32768 && size[1] >= 1 && size[1] <= 32768
+}
+
+func (o *Observation) matchesFrame(size []int) bool {
+	if size == nil {
+		return true
+	}
+	if t := o.Track; t != nil {
+		return t.Width == size[0] && t.Height == size[1]
+	}
+	return slices.Equal(o.Behavior.Frame, size)
+}
 
 func (r Rule) validBehavior() bool {
 	switch r.Behavior {
@@ -56,7 +71,10 @@ func (c *Candidate) valid(o *Observation) bool {
 		}
 	}
 	if o.Track != nil {
-		return c.Crowd == nil
+		return c.Crowd == nil && c.Frame == nil
+	}
+	if c.Frame != nil && !validFrame(c.Frame) {
+		return false
 	}
 	if len(c.IDs) != 1 || len(c.Crowd) < 2 || len(c.Crowd) > 55 {
 		return false
@@ -172,8 +190,8 @@ func turns(path []position, vertical bool) int {
 	return n
 }
 
-func (r Rule) evidence(o *Observation, version string) (int, string) {
-	if o == nil || o.Behavior == nil || o.Behavior.Version != version || !slices.Contains(o.Behavior.IDs, r.ID) {
+func (r Rule) evidence(o *Observation) (int, string) {
+	if !slices.Contains(o.Behavior.IDs, r.ID) {
 		return 0, ""
 	}
 	if r.Behavior == "crowd" {

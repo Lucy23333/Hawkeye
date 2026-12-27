@@ -13,11 +13,12 @@ import (
 // The server owns thresholds, geometry, severity and notification decisions.
 // Coordinates are image-relative after removal of detector padding.
 type Policy struct {
-	Device       string `json:"device_id"`
-	Calibration  string `json:"calibration"`
-	Base         string `json:"base_level,omitempty"`
-	MergeSeconds int    `json:"merge_seconds,omitempty"`
-	Rules        []Rule `json:"rules"`
+	Device        string `json:"device_id"`
+	Calibration   string `json:"calibration"`
+	BehaviorFrame []int  `json:"behavior_frame,omitempty"`
+	Base          string `json:"base_level,omitempty"`
+	MergeSeconds  int    `json:"merge_seconds,omitempty"`
+	Rules         []Rule `json:"rules"`
 }
 
 type Rule struct {
@@ -105,8 +106,10 @@ func ParsePolicies(raw string) (map[string]*Policy, error) {
 			(p.Base != "" && levels[p.Base] == 0) || p.MergeSeconds < 0 || p.MergeSeconds > 3600 || len(p.Rules) > 16 {
 			return nil, fmt.Errorf("invalid policy at index %d", i)
 		}
+		hasBehavior := false
 		ids := map[string]bool{"person": true}
 		for j, r := range p.Rules {
+			hasBehavior = hasBehavior || r.Behavior != ""
 			valid := identifier.MatchString(r.ID) && !ids[r.ID] && r.Min >= 1 && r.Min <= 10000 && levels[r.Level] > 0
 			if z := r.Zone; z != nil {
 				valid = valid && coordinates(z, 4) && z[0] < z[2] && z[1] < z[3] && r.Line == nil
@@ -120,6 +123,9 @@ func ParsePolicies(raw string) (map[string]*Policy, error) {
 				return nil, fmt.Errorf("invalid policy %d rule %d", i, j)
 			}
 			ids[r.ID] = true
+		}
+		if p.BehaviorFrame != nil && (!hasBehavior || !validFrame(p.BehaviorFrame)) {
+			return nil, fmt.Errorf("invalid behavior_frame at index %d", i)
 		}
 		out[p.Device] = p
 	}
@@ -194,15 +200,26 @@ func (d *Decision) Evaluate(p *Policy, raw string) error {
 	d.Risk = base
 	d.Hits = []Hit{{ID: "person", Level: base, Count: *d.People}}
 	d.Reason = fmt.Sprintf("布防时段检测到 %d 人", *d.People)
-	if o != nil && o.Behavior != nil && o.Behavior.Version != d.Version {
-		d.Reason += " · 行为配置已变更，仅核对单帧"
+	checkBehavior := o != nil && o.Behavior != nil
+	if checkBehavior {
+		switch {
+		case o.Behavior.Version != d.Version:
+			d.Reason += " · 行为配置已变更，仅核对单帧"
+			checkBehavior = false
+		case p != nil && !o.matchesFrame(p.BehaviorFrame):
+			d.Reason += " · 画幅与标定不符，仅核对单帧"
+			checkBehavior = false
+		}
 	}
 	if p != nil {
 		for _, r := range p.Rules {
 			n := *d.People
 			detail := ""
 			if r.Behavior != "" {
-				n, detail = r.evidence(o, d.Version)
+				if !checkBehavior {
+					continue
+				}
+				n, detail = r.evidence(o)
 			} else if r.Zone != nil || r.Line != nil {
 				n = 0
 				if o != nil {

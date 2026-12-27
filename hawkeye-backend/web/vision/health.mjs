@@ -21,7 +21,7 @@ export function captureTime(rule){
 }
 
 export const cameraStates={active:'正在识别',manual:'手动采集',idle:'未启动',paused:'后台暂停',
-  starting:'启动中',stalled:'画面中断',inference_stale:'推理中断',degraded:'推理失败',offline:'心跳中断'}
+  starting:'启动中',stalled:'画面中断',inference_stale:'推理中断',degraded:'自动识别不可用',offline:'心跳中断'}
 
 export function deviceHealth(h){
   if(!h)return ''
