@@ -1,5 +1,5 @@
 import {outbox} from './outbox.mjs'
-import {cameraMode} from './health.mjs'
+import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
 
 const el = id => document.getElementById(id)
@@ -71,7 +71,7 @@ zone.onchange = ()=>{
 for (const input of edges) input.oninput = ()=>{zone.value='custom';showZone()}
 dwell.onchange = ()=>describe()
 
-let current,queue,disconnected=false
+let current,queue,disconnected,needsIdle=false
 const csrf=()=>document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
 const pinned=csrf()
 // Never borrow a newly logged-in user's CSRF token for old-tab captures.
@@ -83,6 +83,8 @@ function denied(){
   tell(mobile?'授权失效，请返回手机配对页。':'会话或设备授权失效，请用原账号登录并重新打开本设备。',true)
 }
 function report(message,count,held=0){
+  // A restored outbox can finish between two heartbeat ticks.
+  if(count)needsIdle=true
   el('sync').textContent=message
   el('discard').hidden=!count
   el('clearHeld').hidden=!held
@@ -143,17 +145,20 @@ async function initialize(){
 }
 
 function monitor(){
-  let previous=-1,changed=0,sending=false,lastBeat=0,started=false
+  let sending=false,lastBeat=0,repeat=false
   const label=el('heartbeat')
   async function beat(){
-    if(sending||start.disabled)return
+    if(start.disabled)return
+    if(sending){repeat=true;return}
     if(!mobile&&csrf()!==pinned)return queue.pause()
     const {count,oldest}=queue.stats
     // Opening a camera configuration page must not register a phantom device.
-    if(!mobile&&!current&&!started&&!count&&!disconnected)return
-    started=Boolean(current)
+    if(!mobile&&!current&&!needsIdle&&!count&&!disconnected)return
+    const changed=current?.lastFrame||disconnected?.lastFrame||0
     const mode=disconnected?'stalled':cameraMode(current,document.hidden,auto.checked,readable(),changed,Date.now())
-    const body={device_id:id,state:mode,last_frame_ms:changed,last_inference_ms:current?.lastResult||0,
+    // Retry the final empty heartbeat even after stopping or reloading offline.
+    if(mode!=='idle'||count)needsIdle=true
+    const body={device_id:id,state:mode,last_frame_ms:changed,last_inference_ms:current?.lastResult||disconnected?.lastResult||0,
       queue_length:count,oldest_ms:oldest}
     const extra=mobile?{'X-Camera-State':mode,'X-Last-Frame-Ms':String(changed),
       'X-Last-Inference-Ms':String(body.last_inference_ms),'X-Queue-Length':String(count),'X-Oldest-Ms':String(oldest)}:
@@ -165,18 +170,15 @@ function monitor(){
       if(r.redirected||r.status===401||r.status===403)return queue.pause()
       if(!r.ok)throw Error()
       lastBeat=Date.now()
-      label.textContent='最近心跳 '+new Date(lastBeat).toLocaleTimeString()
+      if(mode==='idle'&&!count)needsIdle=false
+      label.textContent=cameraStates[mode]+' · 最近心跳 '+new Date(lastBeat).toLocaleTimeString()
     }catch{
       label.textContent='心跳未确认，请检查现场服务与网络'+(lastBeat?'，上次成功 '+new Date(lastBeat).toLocaleTimeString():'')
-    }finally{sending=false}
-  }
-  setInterval(()=>{
-    if(!current){previous=-1;changed=0}
-    else if(!document.hidden&&readable()&&previous!==video.currentTime){
-      previous=video.currentTime
-      changed=Date.now()
+    }finally{
+      sending=false
+      if(repeat){repeat=false;beat()}
     }
-  },500)
+  }
   setInterval(beat,10000)
   document.addEventListener('visibilitychange',beat)
   window.addEventListener('online',beat)
@@ -203,6 +205,34 @@ function frame(size, c = document.createElement('canvas')) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
 const valid = run => run === current && !document.hidden
 const readable = () => video.readyState >= 2 && video.videoWidth && !video.paused
+
+// A playing media clock alone does not prove a new frame was delivered.
+// Use the same frame sequence for monitoring, inference and preview.
+const freshFrame=run=>readable()&&!run.waitingSince&&Date.now()-run.lastFrame<=3000
+function trackFrames(run){
+  const mark=()=>{
+    if(valid(run)&&readable()){
+      run.waitingSince=0
+      run.lastFrame=Date.now()
+      if(++run.frames===1 && run.playing)snap.disabled=false
+    }
+  }
+  if(video.requestVideoFrameCallback){
+    const next=()=>{
+      if(current!==run)return
+      mark()
+      run.callback=video.requestVideoFrameCallback(next)
+    }
+    run.callback=video.requestVideoFrameCallback(next)
+  }else{
+    let previous=-1
+    run.poll=setInterval(()=>{
+      if(!valid(run)||!readable()||video.currentTime===previous)return
+      previous=video.currentTime
+      mark()
+    },200)
+  }
+}
 
 function makeForm({kind,count,blob}) {
   const live=kind==='stream'
@@ -271,10 +301,11 @@ async function capture(run, image, count) {
 }
 
 async function share(run) {
-  let failures = 0
+  let failures = 0, shared = 0
   const thumbnail = canvas(0,0)
   while (current === run) {
-    if (valid(run) && preview.checked && readable()) {
+    if (valid(run) && preview.checked && freshFrame(run) && run.frames!==shared) {
+      shared=run.frames
       try {
         await upload(run,frame(640,thumbnail),'stream')
         failures = 0
@@ -314,9 +345,11 @@ async function watch(run) {
   try {
     run.worker = new Worker('/vision/worker.mjs',{type:'module'})
     await request(run.worker,null,60000)
-    let lastTime = -1, lastFrame = performance.now()
+    run.loading=false
+    run.readyAt=Date.now()
+    let sampled = 0, lastFrame = performance.now()
     while (current === run) {
-      if (!valid(run) || !readable() || video.currentTime === lastTime) {
+      if (!valid(run) || !freshFrame(run) || run.frames === sampled) {
         if (valid(run) && performance.now()-lastFrame > 3000) {
           state.textContent = '画面中断'
           stats.textContent = '等待新画面'
@@ -327,7 +360,7 @@ async function watch(run) {
         await sleep(200)
         continue
       }
-      lastTime = video.currentTime
+      sampled = run.frames
       lastFrame = performance.now()
       const revision = run.revision
       const image = frame(1280,source)
@@ -384,6 +417,7 @@ async function watch(run) {
   } catch (e) {
     if (current !== run) return
     run.failed=true
+    run.presence.interrupt()
     timing.textContent = ''
     run.worker?.terminate()
     overlay.width = 0
@@ -396,6 +430,8 @@ async function watch(run) {
 function stop() {
   const run = current
   current = null
+  if(run?.callback!=null)video.cancelVideoFrameCallback(run.callback)
+  clearInterval(run?.poll)
   run?.worker?.terminate()
   run?.stream?.getTracks().forEach(t=>t.stop())
   run?.requests.forEach(r=>r.abort())
@@ -418,8 +454,9 @@ start.onclick = async () => {
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
   const bounds = readZone()
   if (bounds === false) return tell('预警范围无效，请检查四个边界。',true)
-  disconnected=false
-  const run = current = {id:Date.now(),saved:0,lastResult:0,requests:new Set(),zone:bounds,revision:0,
+  disconnected=null
+  const run = current = {id:Date.now(),saved:0,lastResult:0,lastFrame:0,frames:0,loading:auto.checked,
+    waitingSince:Date.now(),requests:new Set(),zone:bounds,revision:0,
     presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
   lockRules(true)
   start.classList.add('on')
@@ -432,12 +469,18 @@ start.onclick = async () => {
     if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
     run.stream = stream
     stream.getVideoTracks()[0].onended = ()=>{
-      if (current === run) {stop();disconnected=true;state.textContent='画面中断';tell('摄像头已断开，请重新启动。',true)}
+      if (current !== run) return
+      disconnected={lastFrame:run.lastFrame,lastResult:run.lastResult}
+      stop()
+      state.textContent='画面中断'
+      tell('摄像头已断开，请重新启动。',true)
     }
+    trackFrames(run)
     video.srcObject = stream
     await video.play()
     if (current !== run) return
-    snap.disabled = false
+    run.playing=true
+    snap.disabled = !run.frames
     el('idle').hidden = true
     el('detail').textContent = '本次自动抓拍 0 张'
     state.textContent = '手动模式'
@@ -467,7 +510,11 @@ function describe() {
 auto.onchange = eco.onchange = strict.onchange = describe
 describe()
 preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
-snap.onclick = ()=>{if (current && valid(current) && readable()) capture(current,frame(1280))}
+snap.onclick = ()=>{
+  if (!current || !valid(current)) return
+  if (!freshFrame(current)) return tell('等待新画面，请稍后再拍。',true)
+  capture(current,frame(1280))
+}
 document.addEventListener('visibilitychange',()=>{
   if (!current) return
   current.revision++
@@ -476,6 +523,7 @@ document.addEventListener('visibilitychange',()=>{
   overlay.width = 0
   if (document.hidden) state.textContent = '后台暂停'
   else {
+    current.waitingSince=current.readyAt=Date.now()
     state.textContent = !auto.checked?'手动模式':stats.textContent==='仅可手动抓拍'?'自动识别不可用':'等待新画面'
     video.play().catch(()=>tell('请停止后重新启动相机。',true))
   }

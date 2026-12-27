@@ -58,6 +58,15 @@ def beat(token, expected, name=device):
 
 
 beat(first, 204)
+for state in ("starting", "inference_stale", "stalled", "paused", "degraded", "active"):
+    pending = state != "active"
+    payload = dict(device_id=device, state=state, queue_length=int(pending), oldest_ms=40 if pending else 0,
+                   last_frame_ms=100, last_inference_ms=50)
+    call(None, "/api/heartbeat", payload, 204, first)
+    health = next(d["health"] for d in call(admin, "/api/devices") if d["id"] == device)
+    assert all(health[k] == v for k, v in payload.items() if k != "device_id")
+call(None, "/api/heartbeat", dict(payload, state="offline"), 400, first)
+print("Device heartbeat, frame and inference states, pause and queue drain PASS")
 beat(first, 403, "OTHER-CI")
 beat(os.environ["DEVICE_KEY"], 403)
 call(None, "/api/events/subscribe", status=401, key=first)
@@ -94,6 +103,7 @@ call(admin, users, dict(account, role="viewer"), 204)
 call(op, "/api/session", status=401)
 assert not sse.read().strip(), "stream continued after role change"
 viewer = login(name, password)
+assert all("health" not in d for d in call(viewer, "/api/devices"))
 for e in call(viewer, "/api/events")["events"]:
     assert e["DeviceID"] == scope and not any(e[k] for k in ("Filename", "Tags", "AIAnalysis"))
 call(viewer, "/uploads/"+allowed, status=403)

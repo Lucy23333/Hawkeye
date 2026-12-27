@@ -11,10 +11,10 @@ Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处�
 ```sh
 go test -mod=vendor ./...
 go vet -mod=vendor ./...
-node --test tests/vision.test.mjs tests/outbox-browser.mjs
+node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
 ```
 
-浏览器测试在临时配置中打开回环页面，使用真实 IndexedDB 和模拟回执，检查普通网页及配对手机的队列。它不会下载浏览器、访问摄像头或写入演示库。macOS 默认使用应用程序目录中的 Google Chrome，其他位置可设置 `CHROME_BIN` 指向可执行文件。仅运行规则测试可用 `node --test tests/vision.test.mjs`。
+浏览器测试在临时配置中打开回环页面，使用真实 IndexedDB 和模拟回执，检查普通网页及配对手机的队列。合成视频测试还会模拟推理超时、断流、切到后台、恢复、补传清零和摄像头断开。模型测试用仓库内的 WebAssembly 和 ONNX 对两张纯色图执行推理，仅检查运行时能加载并复用模型。上述测试不会下载浏览器、访问摄像头或写入演示库。macOS 默认使用应用程序目录中的 Google Chrome，其他位置可设置 `CHROME_BIN` 指向可执行文件。仅运行规则测试可用 `node --test tests/vision.test.mjs`。
 
 ### 容器演示
 

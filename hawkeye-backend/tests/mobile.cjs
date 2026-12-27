@@ -46,6 +46,24 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing']){
   assert.equal(await t.evaluate(async path=>(await fetch(path)).status,path),404)
  }
+ // A phone with an empty scene must appear before it uploads anything.
+ const beat=(state,length)=>t.evaluate(async({state,length})=>
+   (await fetch('/beat',{method:'POST',headers:{'X-Hawkeye-Mobile':'1','X-Camera-State':state,
+     'X-Last-Frame-Ms':'12000','X-Last-Inference-Ms':'1000','X-Queue-Length':length,
+     'X-Oldest-Ms':length==='0'?'0':'500'}})).status,{state,length})
+ const health=async()=> (await (await a.request.get(admin+'/api/devices')).json()).find(d=>d.id===first.id)?.health
+ assert.equal(await beat('inference_stale','2'),204)
+ const stale=await health()
+ assert.equal(stale.state,'inference_stale')
+ assert.deepEqual([stale.last_frame_ms,stale.last_inference_ms,stale.queue_length,stale.oldest_ms],[12000,1000,2,500])
+ assert.equal(await beat('active','bad'),400)
+ assert.equal((await health()).state,'inference_stale')
+ const list=await (await a.request.get(admin+'/pairing?list=1')).json()
+ assert.equal(list.find(d=>d.id===first.id).state,'inference_stale')
+ assert.equal(await beat('manual','0'),204)
+ const cleared=await health()
+ assert.deepEqual([cleared.state,cleared.queue_length,cleared.oldest_ms],['manual',0,0])
+ console.log('paired phone diagnostics before capture, rejected invalid report and queue drain PASS')
  const captured=Date.now()
  const upload=(p,id,key,ms=captured)=>p.evaluate(async({id,key,ms})=>{
     const c=document.createElement('canvas')

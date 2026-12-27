@@ -165,3 +165,30 @@ test('camera health distinguishes stalled frames, inference failure and idle',()
   assert.equal(cameraMode(run,false,false,true,9000,10000),'manual')
   assert.equal(cameraMode({...run,failed:true},false,true,true,9000,10000),'degraded')
 })
+
+test('live frames with no recent inference differ from a frozen camera and a failed model',()=>{
+  const run={lastResult:2000}
+  const resumed={...run,waitingSince:7000}
+  assert.equal(cameraMode(resumed,false,true,true,2000,10000),'starting')
+  assert.equal(cameraMode(resumed,false,true,true,2000,10001),'stalled')
+  assert.equal(cameraMode(run,false,true,true,9900,9999),'active')
+  assert.equal(cameraMode(run,false,true,true,9900,10000),'inference_stale')
+  assert.equal(cameraMode(run,false,true,true,7000,10001),'stalled')
+  assert.equal(cameraMode(run,true,true,true,7000,10001),'paused')
+  assert.equal(cameraMode({...run,failed:true},false,true,true,9900,10000),'degraded')
+  assert.equal(cameraMode({...run,lastResult:0,loading:true},false,true,true,9900,10000),'starting')
+  assert.equal(cameraMode({...run,lastResult:0,readyAt:9500},false,true,true,9900,10000),'starting')
+  assert.equal(cameraMode({...run,lastResult:0,readyAt:2000},false,true,true,9900,10000),'inference_stale')
+  assert.equal(cameraMode({...run,lastResult:10003},false,true,true,10002,10004),'active')
+})
+
+test('server heartbeat remains authoritative when the desk clock is ahead',async()=>{
+  const {deviceHealth}=await import('../web/vision/health.mjs')
+  const report={heartbeat_ms:Date.now()-300000,queue_length:2,oldest_ms:1000}
+  for(const [state,label] of Object.entries({starting:'启动中',active:'正在识别',stalled:'画面中断',
+    inference_stale:'推理中断',degraded:'推理失败',paused:'后台暂停',offline:'心跳中断'})){
+    const text=deviceHealth({...report,state})
+    assert.ok(text.startsWith(label),text)
+    assert.match(text,/本机待传 2 张 · 最早/)
+  }
+})

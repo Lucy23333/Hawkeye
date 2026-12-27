@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +18,9 @@ var beats = struct {
 	sync.Mutex
 	records map[string]models.CameraHealth
 }{records: make(map[string]models.CameraHealth)}
+
+const mobileOfflineAfter = 35 * time.Second
+
 var beatLimiter = newRateLimiter(24, time.Minute)
 
 func rememberBeat(id string, h models.CameraHealth) {
@@ -42,7 +46,11 @@ func deviceHealth(id string) *models.CameraHealth {
 	if !ok {
 		return nil
 	}
-	if time.Now().UnixMilli()-h.HeartbeatMS > 60000 {
+	limit := time.Minute
+	if strings.HasPrefix(id, "MOB-") {
+		limit = mobileOfflineAfter
+	}
+	if time.Since(time.UnixMilli(h.HeartbeatMS)) > limit {
 		h.State = "offline"
 	}
 	return &h
@@ -50,7 +58,7 @@ func deviceHealth(id string) *models.CameraHealth {
 
 func validHealth(h models.CameraHealth) bool {
 	switch h.State {
-	case "active", "manual", "idle", "paused", "stalled", "degraded":
+	case "active", "manual", "idle", "paused", "stalled", "degraded", "starting", "inference_stale":
 	default:
 		return false
 	}
@@ -65,12 +73,23 @@ func validHealth(h models.CameraHealth) bool {
 	return true
 }
 
-func mobileBeat(r *http.Request, id, state string) {
-	get := func(key string) int64 { n, _ := strconv.ParseInt(r.Header.Get(key), 10, 64); return n }
-	h := models.CameraHealth{State: state, LastFrameMS: get("X-Last-Frame-Ms"), LastInferenceMS: get("X-Last-Inference-Ms"), QueueLength: get("X-Queue-Length"), OldestMS: get("X-Oldest-Ms")}
-	if validHealth(h) {
-		rememberBeat(id, h)
+func parseMobileBeat(r *http.Request) (models.CameraHealth, bool) {
+	h := models.CameraHealth{State: r.Header.Get("X-Camera-State")}
+	for key, dst := range map[string]*int64{
+		"X-Last-Frame-Ms": &h.LastFrameMS, "X-Last-Inference-Ms": &h.LastInferenceMS,
+		"X-Queue-Length": &h.QueueLength, "X-Oldest-Ms": &h.OldestMS,
+	} {
+		value := r.Header.Get(key)
+		if value == "" {
+			continue // Older paired clients send only the state.
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return h, false
+		}
+		*dst = n
 	}
+	return h, validHealth(h)
 }
 
 func HeartbeatHandler(w http.ResponseWriter, r *http.Request) {

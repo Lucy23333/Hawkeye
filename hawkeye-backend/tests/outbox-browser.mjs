@@ -1,11 +1,6 @@
-// Run with Node and an installed Chrome. Only the actual IndexedDB queue is
-// under test; receipts are synthetic and no camera or Hawkeye instance is used.
-import {spawn} from 'node:child_process'
-import {once} from 'node:events'
-import {mkdtemp,readFile,rm} from 'node:fs/promises'
-import {createServer} from 'node:http'
-import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+// Synthetic receipts, real IndexedDB. No camera or Hawkeye instance required.
+import {readFile} from 'node:fs/promises'
+import {runChrome} from './chrome.mjs'
 import test from 'node:test'
 
 async function exercise(){
@@ -68,40 +63,6 @@ async function exercise(){
 }
 
 test('Chrome IndexedDB isolates broken captures and keeps accepting new ones',async()=>{
-  const chrome=process.env.CHROME_BIN||(process.platform==='darwin'
-    ?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'google-chrome')
   const source=await readFile(new URL('../web/vision/outbox.mjs',import.meta.url))
-  const {promise,resolve,reject}=Promise.withResolvers()
-  const server=createServer((req,res)=>{
-    if(req.url==='/outbox.mjs')return res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(source)
-    if(req.url==='/')return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(
-      `<script type="module">(${exercise})().then(()=>fetch('/pass'),e=>fetch('/fail',{method:'POST',body:String(e)}))</script>`)
-    if(req.url==='/pass')resolve()
-    if(req.url==='/fail'){
-      let message=''
-      req.on('data',data=>{message+=data})
-      req.on('end',()=>reject(Error(message)))
-    }
-    res.writeHead(204).end()
-  })
-  const profile=await mkdtemp(join(tmpdir(),'hawkeye-chrome-'))
-  let child,closed,timer
-  try{
-    server.listen(0,'127.0.0.1')
-    await once(server,'listening')
-    child=spawn(chrome,['--headless','--disable-background-networking','--no-first-run',
-      '--no-proxy-server','--user-data-dir='+profile,'http://127.0.0.1:'+server.address().port+'/'],{stdio:'ignore'})
-    closed=new Promise(done=>child.once('close',done))
-    child.once('error',reject)
-    child.once('exit',()=>reject(Error('Chrome exited before the test completed')))
-    timer=setTimeout(()=>reject(Error('Chrome test timed out')),20000)
-    await promise
-  }finally{
-    clearTimeout(timer)
-    child?.kill()
-    server.close()
-    server.closeAllConnections()
-    await closed
-    await rm(profile,{recursive:true,force:true,maxRetries:3})
-  }
+  await runChrome('<body></body>',new Map([['/outbox.mjs',source]]),exercise)
 })

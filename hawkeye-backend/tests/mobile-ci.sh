@@ -29,6 +29,7 @@ query() {
 }
 export CHROME_BIN
 CHROME_BIN=$(command -v google-chrome)
+node --test "$src/tests/outbox-browser.mjs" "$src/tests/health-browser.mjs" "$src/tests/model-browser.mjs"
 npm install --no-fund --no-audit --ignore-scripts --prefix "$work" playwright-core@1.56.1
 export NODE_PATH="$work/node_modules"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
