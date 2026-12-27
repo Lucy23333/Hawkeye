@@ -43,7 +43,7 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await u.waitForFunction(()=>document.querySelector('output').textContent.includes('失败'))
  const second=await bind(u)
  assert.notEqual(first.id,second.id)
- for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing']){
+ for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing','/clips','/api/clips','/verification','/api/verification']){
   assert.equal(await t.evaluate(async path=>(await fetch(path)).status,path),404)
  }
  // A phone with an empty scene must appear before it uploads anything.
@@ -101,11 +101,26 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await a.reload()
  await a.waitForFunction(()=>document.getElementById('list').textContent.includes('离线'))
  console.log('offline >60s, stale heartbeat detected')
+ const pendingBytes=await t.evaluate(()=>new Promise((resolve,reject)=>{
+   const db=indexedDB.open('hawkeye-'+document.body.dataset.mobile)
+   db.onsuccess=()=>{
+     const records=db.result.transaction('frames').objectStore('frames').getAll()
+     records.onerror=()=>reject(records.error)
+     records.onsuccess=()=>resolve(records.result.reduce((n,row)=>n+row.blob.size,0))
+   }
+ }))
+ const reconnected=performance.now()
+ let retries=0
+ t.on('response',res=>{
+   if(res.url()===mobile+'/upload'&&res.ok())retries++
+ })
  await t.context().setOffline(false)
  await t.reload()
  for(let i=0;i<100 && await count();i++)await t.waitForTimeout(300)
  assert.equal(await count(),0)
- console.log('reloaded, all sent')
+ assert.equal(retries,20)
+ console.log('20 drained in %d ms, queued image blob bytes %s',Math.round(performance.now()-reconnected),
+   pendingBytes||'unavailable')
  await t.locator('#auto').uncheck();await t.locator('#start').click()
  await t.waitForTimeout(11000)
  await a.reload()
