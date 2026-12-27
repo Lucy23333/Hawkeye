@@ -110,6 +110,20 @@ async function exercise(){
   report=null
   await beat()
   check(!report,'idle camera kept sending')
+  // Accelerate only the inference deadline, leaving the real camera loop intact.
+  const timeout=window.setTimeout
+  window.setTimeout=(fn,ms,...args)=>timeout(fn,ms===15000?80:ms,...args)
+  blocked=true
+  el('tracking').click()
+  el('start').click()
+  await wait(()=>el('notice').textContent.includes('推理超时'),'worker timeout')
+  await pulse('degraded')
+  resume()
+  el('snap').click()
+  await wait(()=>uploads===2,'manual fallback after timeout')
+  el('start').click()
+  window.setTimeout=timeout
+  blocked=false
   failed=true
   el('start').click()
   await wait(()=>el('state').textContent==='自动识别不可用','failed worker')
@@ -125,7 +139,7 @@ test('Chrome reports frame and inference interruptions, pause, recovery and fina
   const html=(await read('templates/camera.html')).replace('{{if .}}{{.}}{{end}}','')
     .replace('<script type="module" src="/vision/camera.mjs"></script>','')
   const modules=new Map()
-  for(const name of ['camera','health','detection','outbox','camera-theme','incident']){
+  for(const name of ['camera','health','detection','outbox','camera-theme','incident','tracking','inference']){
     const path='vision/'+name+'.mjs'
     modules.set('/'+path,await read(path))
   }

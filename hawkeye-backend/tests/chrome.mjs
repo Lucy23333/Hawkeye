@@ -18,8 +18,12 @@ export async function runChrome(html,modules,exercise){
       return res.writeHead(200,{'Content-Type':type}).end(modules.get(req.url))
     }
     if(req.url==='/')return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(
-      html.replace('</body>',`<script type="module">(${exercise})().then(()=>fetch('/pass'),e=>fetch('/fail',{method:'POST',body:String(e)}))</script></body>`))
-    if(req.url==='/pass')resolve()
+      html.replace('</body>',`<script type="module">(${exercise})().then(result=>fetch('/pass',{method:'POST',body:JSON.stringify(result)}),e=>fetch('/fail',{method:'POST',body:String(e)}))</script></body>`))
+    if(req.url==='/pass'){
+      let result=''
+      req.on('data',data=>{result+=data})
+      req.on('end',()=>resolve(result))
+    }
     if(req.url==='/fail'){
       let message=''
       req.on('data',data=>{message+=data})
@@ -38,7 +42,7 @@ export async function runChrome(html,modules,exercise){
     child.once('error',reject)
     child.once('exit',()=>reject(Error('Chrome exited before the test completed')))
     timer=setTimeout(()=>reject(Error('Chrome test timed out')),20000)
-    await promise
+    return await promise
   }finally{
     clearTimeout(timer)
     child?.kill()

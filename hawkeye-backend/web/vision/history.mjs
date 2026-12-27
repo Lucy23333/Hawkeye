@@ -11,11 +11,16 @@ style.textContent=`
 .he-link{border:1px solid #395665;border-radius:6px;color:#9ee7d9;padding:5px 10px;margin:5px 5px 5px 0;background:#132635;cursor:pointer;font:13px system-ui}
 #he-log{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(92vw,480px);max-height:80vh;overflow:auto;padding:22px;border:1px solid #456373;border-radius:16px;background:#11232e;color:#eaf2f5;font:15px/1.6 system-ui}
 #he-log::backdrop{background:#03101abf}
-#he-log .he-review{margin:12px 0;padding:14px;border-radius:10px;background:#1b3444;overflow-wrap:anywhere}
+#he-log .he-review{margin:12px 0;padding:14px;border-radius:10px;background:var(--subtle,#1b3444);color:var(--ink,#eaf2f5);overflow-wrap:anywhere}
 #he-log .he-review details{margin:8px 0;font-size:14px}
-#he-log .he-review summary{cursor:pointer;color:#87e6d5}
+#he-log .he-review summary{cursor:pointer;color:var(--accent,#87e6d5)}
+#he-log .he-track{margin:10px 0}
+#he-log .he-track svg{display:block;width:100%;height:auto;max-height:260px;stroke:none;background:#0b1a24;border:1px solid #456373;border-radius:6px}
+#he-log .he-track input{display:block;width:100%;height:30px;margin:2px 0;padding:0;accent-color:var(--accent,#73e6c7)}
+#he-log .he-track output{display:block;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink,#eaf2f5)}
+#he-log .he-review .he-note{color:var(--text-sub,#acc1cc)}
 #he-log .he-review a{display:inline-block;text-decoration:none}
-#he-log .he-review p{margin:6px 0;color:#d4e0ea}
+#he-log .he-review p{margin:6px 0;color:var(--text-sub,#d4e0ea)}
 #he-log .he-review .he-link{padding:9px 12px;margin:8px 5px 0 0}
 #he-log .he-review button:disabled{opacity:.55;cursor:default}
 #he-log h2{font:600 19px/1.5 system-ui;margin:4px 0 12px}
@@ -43,6 +48,43 @@ async function get(path){
  if(!response.ok||response.redirected)throw Error('请检查登录与服务状态')
  return response.json()
 }
+// Plot only sampled positions. No interpolated frames or inferred identity.
+function trackDiagram(track){
+ const {samples,width,height}=track
+ const block=el('div')
+ block.className='he-track'
+ const shape=(name,attributes)=>{
+  const n=document.createElementNS('http://www.w3.org/2000/svg',name)
+  for(const [key,value] of Object.entries(attributes))n.setAttribute(key,value)
+  return n
+ }
+ const h=640*height/width
+ const plot=shape('svg',{viewBox:'0 0 640 '+h,role:'img','aria-label':'目标框和已采样的脚点示意图'})
+ const box=shape('rect',{fill:'#73e6c726',stroke:'#73e6c7','stroke-width':3})
+ const dots=samples.map(({box:[l,,r,b]})=>shape('circle',{cx:(l+r)*320,cy:b*h,r:5}))
+ plot.append(box,...dots)
+ const range=el('input'),value=el('output')
+ range.type='range'
+ range.min=0
+ range.max=samples.length-1
+ range.value=range.max
+ range.setAttribute('aria-label','查看轨迹采样帧')
+ function show(){
+  const i=range.valueAsNumber,s=samples[i],[l,t,r,b]=s.box
+  box.setAttribute('x',l*640)
+  box.setAttribute('y',t*h)
+  box.setAttribute('width',(r-l)*640)
+  box.setAttribute('height',(b-t)*h)
+  dots.forEach((dot,j)=>dot.setAttribute('fill',j>i?'none':j===i?'#ffd281':'#73e6c7'))
+  value.textContent='帧 #'+s.seq+' · +'+(s.ms-samples[0].ms)+' ms · 检测分数 '+(s.score*100).toFixed(1)+'%'
+  range.setAttribute('aria-valuetext',value.textContent)
+ }
+ range.oninput=show
+ show()
+ block.append(plot,range,value,text('small','拖动查看各帧。绿色框为目标位置，黄点为当前脚点。','he-note'))
+ return block
+}
+
 function reviewPanel(data,current){
  const panel=el('section')
  panel.className='he-review'
@@ -61,6 +103,15 @@ function reviewPanel(data,current){
    details.append(text('div',hit.id+' · '+riskLabel({risk_level:hit.level})+' · '+hit.count+' 人 / 阈值 '+(def?.min_people||1)+' 人'))
    if(bounds)details.append(text('small',bounds,'he-note'))
   }
+  panel.append(details)
+ }
+ const track=rule?.observation?.track
+ if(track){
+  const details=el('details'),samples=track.samples
+  details.append(text('summary','查看目标 #'+track.track_id+' 轨迹 · '+samples.length+' 帧'))
+  details.append(text('small','本次采集内的临时编号，无法确认身份 · 会话 '+track.session_id,'he-note'))
+  details.append(text('div',track.width+' × '+track.height+' · 连续 '+track.required+' 帧确认 · 最短停留 '+track.dwell_ms/1000+' 秒'))
+  details.append(trackDiagram(track))
   panel.append(details)
  }
  if(data.filename){

@@ -6,7 +6,7 @@ function overlap(a, b) {
   return intersection / (a.w*a.h + b.w*b.h - intersection)
 }
 
-export function people({data, dims}) {
+export function people({data, dims},minimum=.5) {
   const [batch, channels, n] = dims
   if (batch !== 1 || channels !== 84 || !n || data.length !== channels*n) {
     throw Error('Unsupported YOLO output')
@@ -14,7 +14,7 @@ export function people({data, dims}) {
   const boxes = []
   for (let i=0; i<n; i++) {
     const score = data[i+4*n]
-    if (!(score >= 0.5)) continue
+    if (!(score >= minimum && score <= 1)) continue
     let best = true
     for (let c=5; c<channels; c++) {
       if (data[i+c*n] > score) { best = false; break }
@@ -31,9 +31,9 @@ export function people({data, dims}) {
 
 // One worker request at a time. Slow devices rest between samples instead
 // of queuing more work. Leave room for jitter before the 3 s continuity limit.
-export function restMs(elapsed, eco) {
-  const interval = eco ? Math.min(2400, Math.max(1000, elapsed * 3)) : 500
-  return Math.max(50, interval - elapsed)
+export function restMs(elapsed, eco, fps=2) {
+  const interval = eco ? Math.min(2400, Math.max(1000, elapsed * 3)) : 1000/fps
+  return Math.max(fps>2&&!eco?5:50, interval - elapsed)
 }
 
 // The worker sees a square letterboxed image. Compare the bottom centre of

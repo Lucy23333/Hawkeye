@@ -30,9 +30,10 @@ type Rule struct {
 }
 
 type Observation struct {
-	Episode string  `json:"episode_id,omitempty"`
-	Model   string  `json:"model,omitempty"`
-	Points  []Point `json:"points,omitempty"`
+	Track   *TrackEvidence `json:"track,omitempty"`
+	Episode string         `json:"episode_id,omitempty"`
+	Model   string         `json:"model,omitempty"`
+	Points  []Point        `json:"points,omitempty"`
 }
 
 type Point struct {
@@ -137,6 +138,9 @@ func parseObservation(raw string, d Decision) (*Observation, error) {
 			return nil, bad
 		}
 	}
+	if o.Track != nil && !o.Track.valid(&o) {
+		return nil, bad
+	}
 	return &o, nil
 }
 
@@ -227,7 +231,7 @@ func (d *Decision) Group(id int64, previous *Decision) {
 	if previous == nil || d.Status != "alert" || previous.Status != "alert" || previous.Notification == nil ||
 		previous.Incident <= 0 || d.Policy == nil || d.Policy.MergeSeconds == 0 || previous.Version != d.Version ||
 		d.Observation == nil || d.Observation.Episode == "" || previous.Observation == nil ||
-		d.Observation.Episode != previous.Observation.Episode {
+		d.Observation.Track != nil || previous.Observation.Track != nil || d.Observation.Episode != previous.Observation.Episode {
 		return
 	}
 	gap := d.ReceivedMS - previous.ReceivedMS

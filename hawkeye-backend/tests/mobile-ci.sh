@@ -94,3 +94,4 @@ curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/hea
 node "$src/tests/browser-queue.cjs"
 python3 -B "$src/tests/access.py"
 node "$src/tests/incidents.cjs"
+node "$src/tests/tracking.cjs"

@@ -2,12 +2,16 @@ import {footPoint,observation,riskLabel} from './incident.mjs'
 import {outbox} from './outbox.mjs'
 import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
+import {LocalDetector} from './inference.mjs'
+import {Tracker} from './tracking.mjs'
 
+const randomID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
 const el = id => document.getElementById(id)
 const video = document.querySelector('video')
 const overlay = document.querySelector('canvas')
 const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
 const eco = el('eco'), strict = el('strict'), timing = el('timing')
+const tracking=el('tracking'),rate=el('rate')
 const state = el('state'), stats = el('stats'), network = el('network')
 const mobile = document.body.dataset.mobile
 const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
@@ -41,7 +45,7 @@ function setBounds(values) {
   showZone()
 }
 function lockRules(locked) {
-  for (const control of [auto,eco,strict,zone,dwell,...edges]) control.disabled = locked
+  for (const control of [auto,eco,strict,zone,dwell,tracking,rate,...edges]) control.disabled = locked
   map.classList.toggle('locked',locked)
   drag = null
 }
@@ -215,6 +219,7 @@ function trackFrames(run){
     if(valid(run)&&readable()){
       run.waitingSince=0
       run.lastFrame=Date.now()
+      run.frameTime=Math.round(performance.now())
       if(++run.frames===1 && run.playing)snap.disabled=false
     }
   }
@@ -249,8 +254,7 @@ function makeForm({kind,count,blob,observed}) {
   return form
 }
 
-async function upload(run, image, kind, count, observed) {
-  const captured=Date.now()
+async function upload(run, image, kind, count, observed, captured=Date.now()) {
   const live = kind === 'stream'
   const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
   if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
@@ -289,12 +293,12 @@ function saved(run,result,manual){
     tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
 }
 
-async function capture(run, image, count, observed) {
+async function capture(run, image, count, observed, captured) {
   const manual = count === undefined
   if (manual) snap.disabled = true
   if (!manual) tell('检测到 '+count+' 人，正在保存抓拍…')
   try {
-    const result = await upload(run,image,manual?'manual':'detector',count,observed)
+    const result = await upload(run,image,manual?'manual':'detector',count,observed,captured)
     if (current !== run) return
     if (result) saved(run,result,manual)
   } catch (e) {
@@ -328,19 +332,28 @@ async function share(run) {
   }
 }
 
-function request(worker, data, timeout) {
-  return new Promise((resolve,reject)=>{
-    const timer = setTimeout(()=>reject(Error('推理超时')),timeout)
-    worker.onmessage = ({data})=>{
-      clearTimeout(timer)
-      data.error ? reject(Error('推理失败')) : resolve(data)
-    }
-    worker.onerror = () => {
-      clearTimeout(timer)
-      reject(Error('识别模块加载失败'))
-    }
-    if (data) worker.postMessage(data,[data])
-  })
+function interrupt(run){
+  run.presence.interrupt()
+  run.tracker?.interrupt()
+}
+
+function trackSample(run,draw,image,scale,sample){
+  const {visible,alerts,lost,points,overflow}=run.tracker.observe(sample)
+  draw.strokeStyle=draw.fillStyle='#73e6c7'
+  draw.font='bold '+Math.round(17/scale)+'px system-ui'
+  const labels=[]
+  for(const {id,box,elapsed,alerted} of visible){
+    const [l,t,r,b]=box
+    draw.strokeRect(l*image.width,t*image.height,(r-l)*image.width,(b-t)*image.height)
+    draw.fillText('#'+id,l*image.width,Math.max(20/scale,t*image.height-5/scale))
+    labels.push('#'+id+(alerted?' 已触发':' '+(elapsed/1000).toFixed(1)+' 秒'))
+  }
+  if(overflow)labels.push('跟踪容量已满，可能漏报')
+  stats.textContent=[...labels,...lost.map(id=>'#'+id+' 暂时丢失')].join(' · ')||'未检测到范围内人员'
+  for(const alert of alerts){
+    const observed=observation(randomID(),points,{session_id:run.session,...alert})
+    capture(run,image,points.length,observed,run.lastSample)
+  }
 }
 
 async function watch(run) {
@@ -351,8 +364,8 @@ async function watch(run) {
   const draw = overlay.getContext('2d')
   state.textContent = '加载本地模型'
   try {
-    run.worker = new Worker('/vision/worker.mjs',{type:'module'})
-    await request(run.worker,null,60000)
+    run.detector=new LocalDetector()
+    await run.detector.start()
     run.loading=false
     run.readyAt=Date.now()
     let sampled = 0, lastFrame = performance.now()
@@ -363,12 +376,14 @@ async function watch(run) {
           stats.textContent = '等待新画面'
           timing.textContent = ''
           draw.clearRect(0,0,overlay.width,overlay.height)
-          run.presence.interrupt()
+          interrupt(run)
         }
-        await sleep(200)
+        await sleep(run.fps>2?20:200)
         continue
       }
       sampled = run.frames
+      run.lastSample=run.lastFrame
+      const ms=run.frameTime,width=video.videoWidth,height=video.videoHeight
       lastFrame = performance.now()
       const revision = run.revision
       const image = frame(1280,source)
@@ -378,17 +393,17 @@ async function watch(run) {
       ctx.fillRect(0,0,640,640)
       ctx.drawImage(image,dx,dy,image.width*scale,image.height*scale)
       const pixels = ctx.getImageData(0,0,640,640).data.buffer
-      const {boxes} = await request(run.worker,pixels,15000)
+      const {boxes,weak}=await run.detector.detect(pixels)
       if (!valid(run) || run.revision !== revision) continue
       const elapsed = performance.now()-lastFrame
       if (overlay.width !== image.width) overlay.width = image.width
       if (overlay.height !== image.height) overlay.height = image.height
       draw.clearRect(0,0,overlay.width,overlay.height)
-      if (elapsed > 3000) {
-        run.presence.interrupt()
+      if (elapsed > 3000 || (run.tracker && performance.now()-ms>3000)) {
+        interrupt(run)
         state.textContent = '识别延迟过高'
         stats.textContent = '已跳过过期画面'
-        timing.textContent = '单帧耗时超过 3 秒，请降低设备负载'
+        timing.textContent = '画面延迟超过 3 秒，请降低设备负载'
         await sleep(500)
         continue
       }
@@ -400,6 +415,16 @@ async function watch(run) {
         draw.strokeRect(left*image.width,top*image.height,(right-left)*image.width,(bottom-top)*image.height)
         draw.setLineDash([])
       }
+      run.lastResult=Date.now()
+      state.textContent = '本机识别中'
+      timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
+      if(run.tracker){
+        const interval=ms-run.tracker.ms
+        if(interval>0&&interval<=3000)timing.textContent+=' · 采样间隔 '+interval+' 毫秒'
+        trackSample(run,draw,image,scale,{seq:sampled,ms,width,height,boxes:[...boxes,...weak],dx,dy})
+        await sleep(restMs(performance.now()-lastFrame,run.eco,run.fps))
+        continue
+      }
       const points=[]
       for (const b of boxes) {
         const inside = inZone(b,run.zone,dx,dy)
@@ -409,9 +434,6 @@ async function watch(run) {
       }
       const count=points.length
       const trigger = run.presence.observe(count,lastFrame)
-      run.lastResult=Date.now()
-      state.textContent = '本机识别中'
-      timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       const p = run.presence
       if (count) {
         const remaining = Math.ceil((p.dwellMs-(lastFrame-p.since))/1000)
@@ -421,7 +443,7 @@ async function watch(run) {
         stats.textContent = p.occupied?'正在确认离场':boxes.length?'人员在区域外':'未检测到人员'
       }
       if(trigger){
-        run.episode=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+        run.episode=randomID()
         run.began=Date.now()
         run.followUntil=0
         run.high=count
@@ -439,9 +461,9 @@ async function watch(run) {
   } catch (e) {
     if (current !== run) return
     run.failed=true
-    run.presence.interrupt()
+    interrupt(run)
     timing.textContent = ''
-    run.worker?.terminate()
+    run.detector?.close()
     overlay.width = 0
     state.textContent = '自动识别不可用'
     stats.textContent = '仅可手动抓拍'
@@ -454,7 +476,7 @@ function stop() {
   current = null
   if(run?.callback!=null)video.cancelVideoFrameCallback(run.callback)
   clearInterval(run?.poll)
-  run?.worker?.terminate()
+  run?.detector?.close()
   run?.stream?.getTracks().forEach(t=>t.stop())
   run?.requests.forEach(r=>r.abort())
   video.srcObject = null
@@ -480,6 +502,12 @@ start.onclick = async () => {
   const run = current = {id:Date.now(),saved:0,lastResult:0,lastFrame:0,frames:0,loading:auto.checked,
     waitingSince:Date.now(),requests:new Set(),zone:bounds,revision:0,
     presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
+  if(auto.checked&&tracking.checked){
+    run.tracker=new Tracker({strict:strict.checked,dwellMs:Number(dwell.value)*1000,zone:bounds})
+    run.session=randomID()
+    run.fps=eco.checked?1:Number(rate.value)
+  }
+  el('detail').textContent = '本次自动抓拍 0 张'
   lockRules(true)
   start.classList.add('on')
   start.textContent = '停止'
@@ -504,7 +532,6 @@ start.onclick = async () => {
     run.playing=true
     snap.disabled = !run.frames
     el('idle').hidden = true
-    el('detail').textContent = '本次自动抓拍 0 张'
     state.textContent = '手动模式'
     stats.textContent = auto.checked?'准备识别':'相机已开启'
     tell(auto.checked?'仅在前台自动识别，首次加载模型可能稍慢。':'手动模式已开启，不自动预警。')
@@ -523,13 +550,18 @@ function describe() {
   const count = strict.checked?'三':'两'
   const scope = zone.value==='all'?'画面':'区域'
   const wait = dwell.value==='0'?'':'且停留满 '+dwell.value+' 秒'
-  const rate = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
+  el('rateRow').hidden=!tracking.checked||eco.checked
+  if(auto.checked&&tracking.checked){
+    el('rule').textContent='每秒最多 '+(eco.checked?1:rate.value)+' 帧。'+scope+'内逐人连续确认'+count+'次'+wait+'后各抓拍一次，附触发前轨迹。编号仅限本次采集。遮挡或交叉可能导致错认、重复或漏报。'
+    return
+  }
+  const frequency = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
   el('rule').textContent = auto.checked ?
-    rate+scope+'内连续'+count+'次有人'+wait+'时抓拍，连续空场 5 秒后可再次触发。'+
+    frequency+scope+'内连续'+count+'次有人'+wait+'时抓拍，连续空场 5 秒后可再次触发。'+
     (eco.checked || strict.checked || wait?'短暂经过可能漏报。':'') :
     '仅手动抓拍，不自动识别或预警。'
 }
-auto.onchange = eco.onchange = strict.onchange = describe
+tracking.onchange = rate.onchange = auto.onchange = eco.onchange = strict.onchange = describe
 describe()
 preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
 snap.onclick = ()=>{
@@ -541,7 +573,7 @@ document.addEventListener('visibilitychange',()=>{
   if (!current) return
   current.revision++
   timing.textContent = ''
-  current.presence.interrupt()
+  interrupt(current)
   overlay.width = 0
   if (document.hidden) state.textContent = '后台暂停'
   else {

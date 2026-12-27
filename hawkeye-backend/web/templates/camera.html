@@ -32,7 +32,7 @@ label{cursor:pointer}
 #stats{color:var(--mint);font-size:18px;font-weight:600}
 #options{display:grid;gap:10px;margin:0 0 14px}
 #options label{display:flex;align-items:center;justify-content:space-between;gap:8px}
-#options[hidden]{display:none}
+#options[hidden],#options label[hidden]{display:none}
 select,#bounds input{font:inherit;font-size:14px;background:#091a22;color:var(--ink);border:1px solid #425f69;border-radius:7px;padding:5px 7px}
 select{width:58%}
 #bounds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;color:var(--soft);font-size:13px}
@@ -84,6 +84,10 @@ figure #device,figure svg{color:#98ecde}
     <label class="row">自动识别人并抓拍<input id="auto" type="checkbox" checked></label>
     <p id="rule">连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
     <div id="options">
+      <label>逐人跟踪（实验）<input id="tracking" type="checkbox" aria-describedby="rule"></label>
+      <label id="rateRow" hidden>目标采样率<select id="rate">
+        <option value="2">2 帧/秒</option><option value="5">5 帧/秒</option><option value="10">10 帧/秒</option>
+      </select></label>
       <label>低负载模式<input id="eco" type="checkbox" aria-describedby="rule"></label>
       <label>连续三次确认<input id="strict" type="checkbox" aria-describedby="rule"></label>
       <label>预警范围<select id="zone">

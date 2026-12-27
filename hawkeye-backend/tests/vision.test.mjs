@@ -30,6 +30,7 @@ test('reject competing classes and weak boxes, suppress duplicate boxes',()=>{
   data.set([0.8,0.9,0.7,0.49,0.8],4*n)
   data[6*n+4]=0.95
   assert.deepEqual(people({data,dims:[1,84,n]}).map(x=>x.x),[61,230])
+  assert.deepEqual(people({data,dims:[1,84,n]},.2).map(x=>x.x),[61,230,350])
   assert.throws(()=>people({data,dims:[1,n,84]}))
 })
 
@@ -203,4 +204,120 @@ test('browser evidence removes detector padding and never invents a prior track'
  assert.equal(JSON.parse(observation(episode,Array(65).fill(pt))).points,undefined)
  assert.match(ruleSummary({source:'manual',people:null}),/人数未知/)
  assert.match(ruleSummary({source:'detector',people:0}),/0 人/)
+})
+
+import {Tracker,originalBox} from '../web/vision/tracking.mjs'
+import {LocalDetector} from '../web/vision/inference.mjs'
+
+const person=(x,score=.9)=>({x:x-35,y:100,w:70,h:180,score})
+function sample(tracker,ms,...boxes){
+  return tracker.observe({seq:(tracker.seq||0)+1,ms,width:640,height:640,boxes})
+}
+
+test('same time axis: overlapping visits have independent dwell at 1, 2, 5 and 10 Hz',()=>{
+  for(const hz of [1,2,5,10]){
+    const tracker=new Tracker({dwellMs:3000}),baseline=new Presence(false,3000)
+    const grouped=[],individual=[]
+    for(let ms=0;ms<=8000;ms+=1000/hz){
+      const boxes=[]
+      if(ms<5000)boxes.push(person(100))
+      if(ms>=2000)boxes.push(person(480))
+      if(baseline.observe(boxes.length,ms))grouped.push(ms)
+      const {alerts}=sample(tracker,ms,...boxes)
+      for(const a of alerts){
+        individual.push([a.track_id,ms])
+        assert.equal(a.samples.length,3*hz+1)
+        assert.equal(a.samples.at(-1).ms-a.samples[0].ms,3000)
+        assert.equal(a.samples[1].ms-a.samples[0].ms,1000/hz)
+      }
+    }
+    assert.deepEqual(grouped,[3000])
+    assert.deepEqual(individual,[[1,3000],[2,5000]])
+  }
+})
+
+test('crossing, one missed box and reversed detector order keep both numbers',()=>{
+  const t=new Tracker()
+  let triggers=0
+  for(let i=0;i<=8;i++){
+    const a=person(120+50*i),b=person(520-50*i)
+    const boxes=i===4?[a]:i%2?[b,a]:[a,b]
+    const {visible,alerts,lost}=sample(t,500*i,...boxes)
+    assert.deepEqual(visible.map(v=>v.id),i===4?[]:i%2?[2,1]:[1,2])
+    assert.deepEqual(lost,i===4?[1,2]:[])
+    triggers+=alerts.length
+  }
+  assert.equal(triggers,2)
+})
+
+test('weak matches cannot start, count, confirm or carry dwell across a miss',()=>{
+  const t=new Tracker({strict:true,dwellMs:1000})
+  assert.equal(sample(t,0,person(90,.4)).visible.length,0)
+  sample(t,500,person(90))
+  sample(t,1000,person(120))
+  assert.deepEqual(sample(t,1500,person(150,.4)).lost,[1])
+  for(const ms of [2000,2500])assert.equal(sample(t,ms,person(180)).alerts.length,0)
+  const alert=sample(t,3000,person(180)).alerts[0]
+  assert.equal(alert.track_id,1)
+  assert.deepEqual(alert.samples.map(s=>s.ms),[2000,2500,3000])
+})
+
+test('suspension is not an exit; real misses permit re-entry and a new ID',()=>{
+  const t=new Tracker()
+  sample(t,0,person(100))
+  assert.equal(sample(t,500,person(100)).alerts.length,1)
+  sample(t,1000)
+  const resumed=sample(t,9000,person(100))
+  assert.deepEqual(resumed.departed,[])
+  assert.equal(resumed.visible[0].id,1)
+  assert.deepEqual(resumed.alerts,[])
+  for(const ms of [9500,10000,10500])assert.deepEqual(sample(t,ms).departed,[])
+  assert.deepEqual(sample(t,11000).departed,[1])
+  sample(t,11500,person(100))
+  t.interrupt()
+  assert.equal(sample(t,12000,person(100)).alerts.length,0)
+  assert.equal(sample(t,12500,person(100)).alerts[0].track_id,2)
+  assert.throws(()=>sample(t,12500))
+  assert.throws(()=>t.observe({seq:1,ms:13000,width:640,height:640,boxes:[]}))
+})
+
+test('clip padding, isolate zones and reset on resolution change',()=>{
+  assert.deepEqual(originalBox({x:160,y:0,w:320,h:320,score:.75},0,140),{box:[.25,0,.75,.5],score:.75})
+  assert.deepEqual(originalBox({x:140,y:320,w:180,h:320,score:.75},140,0).box,[0,.5,.5,1])
+  assert.equal(originalBox(person(80),140,0),undefined)
+  const t=new Tracker({zone:{left:.5,top:0,right:1,bottom:1}})
+  assert.equal(sample(t,0,person(100),person(450)).visible.length,1)
+  const row=t.observe({seq:2,ms:500,width:720,height:1280,dx:140,dy:0,boxes:[person(450)]})
+  assert.equal(row.visible[0].id,2)
+  assert.equal(row.alerts.length,0)
+})
+
+test('simultaneous targets keep distinct evidence, bounded even at maximum dwell',()=>{
+  const t=new Tracker({dwellMs:10000})
+  const boxes=Array.from({length:40},(_,i)=>person(40+i*14))
+  let result
+  for(let i=0;i<=100;i++)result=sample(t,i*100,...boxes)
+  assert.equal(t.tracks.length,32)
+  assert.equal(result.alerts.length,32)
+  assert.equal(result.points.length,40)
+  assert.ok(result.overflow)
+  for(const [i,alert] of result.alerts.entries()){
+    assert.equal(alert.point_index,i)
+    assert.equal(alert.track_id,i+1)
+    assert.ok(observation('a'.repeat(32),result.points,{...alert,session_id:'b'.repeat(32)}).length<16384)
+  }
+})
+
+test('a stalled local detector has no backlog and never accepts a late result',async()=>{
+  const worker={postMessage(){},terminate(){this.stopped=true}}
+  const d=new LocalDetector(worker)
+  const ready=d.start()
+  worker.onmessage({data:{ready:true}})
+  await ready
+  const first=d.detect(new ArrayBuffer(1),25)
+  await assert.rejects(d.detect(new ArrayBuffer(1)),/忙/)
+  await assert.rejects(first,/超时/)
+  assert.ok(worker.stopped)
+  worker.onmessage({data:{boxes:[person(100)]}})
+  await assert.rejects(d.detect(new ArrayBuffer(1)),/未就绪/)
 })

@@ -1,0 +1,101 @@
+// Disposable loopback only. A synthetic stream feeds the real camera, queue,
+// Go rules and review UI. The fake worker supplies detector coordinates.
+const {chromium}=require('playwright-core')
+const assert=require('node:assert/strict')
+const base='http://127.0.0.1:18081'
+;(async()=>{
+ assert.equal(process.env.HAWKEYE_ADDR,'127.0.0.1:18081')
+ assert.match(process.env.HAWKEYE_DSN?.split('?')[0].split('/').at(-1)||'',/^(stage_ci|hk_test_\w+)$/)
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--disable-background-networking','--no-proxy-server']})
+ try{
+  const page=await browser.newPage({viewport:{width:390,height:844}})
+  page.setDefaultTimeout(12000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort())
+  const client=page.request
+  assert.equal((await client.post(base+'/login',{data:{username:'testadmin',password:process.env.ADMIN_PASS}})).status(),200)
+  await page.addInitScript(()=>{
+   navigator.mediaDevices.getUserMedia=async()=>{
+    const c=document.createElement('canvas')
+    c.width=960;c.height=540
+    setInterval(()=>c.getContext('2d').fillRect(0,0,c.width,c.height),50)
+    return c.captureStream(20)
+   }
+   window.connected=false
+   Object.defineProperty(navigator,'onLine',{get:()=>window.connected})
+   window.Worker=class {
+    constructor(){queueMicrotask(()=>this.onmessage({data:{ready:true}}))}
+    postMessage(){
+     const boxes=[]
+     for(const x of window.targets||[80])boxes.push({x,y:180,w:80,h:140,score:.875})
+     queueMicrotask(()=>this.onmessage({data:{boxes}}))
+    }
+    terminate(){}
+   }
+  })
+  const events=async()=> (await (await client.get(base+'/api/events?device_id=RULE-CI')).json()).events
+  const tracked=async()=> (await events()).filter(e=>e.Rule.observation?.track)
+  assert.equal((await tracked()).length,0)
+  await page.goto(base+'/camera?id=RULE-CI')
+  const start=page.locator('#start')
+  assert.ok(!await page.locator('#tracking').isChecked())
+  await page.locator('#tracking').check()
+  await page.locator('#rate').selectOption('5')
+  await page.locator('#dwell').selectOption('3')
+  await start.click()
+  assert.ok(await page.locator('#tracking').isDisabled())
+  await page.waitForFunction(()=>document.querySelector('#stats').textContent.includes('#1 1.'))
+  await page.evaluate(()=>{window.targets=[80,440]})
+  await page.waitForFunction(()=>document.querySelector('#sync').textContent.includes('待传 1 张'))
+  await page.evaluate(()=>{window.targets=[440]})
+  await page.waitForFunction(()=>document.querySelector('#sync').textContent.includes('待传 2 张'))
+  assert.equal((await tracked()).length,0)
+  await page.evaluate(()=>{window.connected=true;window.dispatchEvent(new Event('online'))})
+  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('2 张'))
+  await start.click()
+  const rows=(await tracked()).reverse()
+  assert.equal(rows.length,2)
+  const tracks=rows.map(e=>e.Rule.observation.track)
+  assert.deepEqual(tracks.map(t=>t.track_id),[1,2])
+  assert.equal(tracks[0].session_id,tracks[1].session_id)
+  assert.ok(tracks[1].samples[0].ms>tracks[0].samples[0].ms)
+  assert.deepEqual(rows.map(e=>e.Rule.people),[2,1])
+  for(const [i,t] of tracks.entries()){
+   assert.equal(rows[i].Rule.incident_id,rows[i].ID)
+   assert.equal(rows[i].Rule.notification.action,'initial')
+   assert.deepEqual([t.width,t.height],[960,540])
+   assert.ok(t.samples.at(-1).ms-t.samples[0].ms>=3000)
+   assert.equal(t.samples[0].box[3],.5)
+   assert.equal(t.samples[0].score,.875)
+  }
+  // Simultaneous confirmations receive separate requests even within a
+  // configured merge window. Restarting the camera replaces the session.
+  await page.evaluate(()=>{window.targets=[80,440]})
+  await page.locator('#dwell').selectOption('0')
+  await start.click()
+  assert.match(await page.locator('#detail').innerText(),/0 张/)
+  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('2 张'))
+  await start.click()
+  const all=await tracked()
+  assert.equal(all.length,4)
+  assert.equal(new Set(all.map(e=>e.Rule.incident_id)).size,4)
+  assert.equal(new Set(all.map(e=>e.Rule.observation.episode_id)).size,4)
+  assert.notEqual(all[0].Rule.observation.track.session_id,tracks[0].session_id)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.goto(base+'/app')
+  await page.locator('[data-history="'+rows[0].ID+'"]').click()
+  await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
+  await page.locator('#he-log').getByText(/960 × 540/).waitFor()
+  const slider=page.getByRole('slider',{name:'查看轨迹采样帧'})
+  const trace=tracks[0].samples
+  assert.ok((await page.locator('.he-track output').innerText()).includes('+'+(trace.at(-1).ms-trace[0].ms)+' ms'))
+  await slider.press('Home')
+  assert.match(await page.locator('.he-track output').innerText(),/\+0 ms/)
+  assert.equal(await page.locator('.he-track circle[fill="#ffd281"]').count(),1)
+  assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))
+  assert.deepEqual(errors,[])
+  console.log('Independent offline dwell, simultaneous alerts, session isolation and timeline PASS',
+    tracks.map(t=>[t.samples.length,t.samples.at(-1).ms-t.samples[0].ms]))
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e.message.slice(0,350),e.stack.split('\n').filter(l=>l.includes('tracking.cjs')).slice(-2));process.exitCode=1})

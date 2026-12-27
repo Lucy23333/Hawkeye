@@ -16,6 +16,18 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 浏览器测试在临时配置中打开回环页面，使用真实 IndexedDB 和模拟回执，检查普通网页及配对手机的队列。合成视频测试还会模拟推理超时、断流、切到后台、恢复、补传清零和摄像头断开。模型测试用仓库内的 WebAssembly 和 ONNX 对两张纯色图执行推理，仅检查运行时能加载并复用模型。上述测试不会下载浏览器、访问摄像头或写入演示库。macOS 默认使用应用程序目录中的 Google Chrome，其他位置可设置 `CHROME_BIN` 指向可执行文件。仅运行规则测试可用 `node --test tests/vision.test.mjs`。
 
+### 逐人跟踪验证
+
+相机设置中的[逐人跟踪](../docs/event-rules.md#逐人跟踪实验)默认关闭。前端规则测试用合成框对比整区与逐人模式，覆盖多人接力、交叉遮挡、重入和断流。若要测本机空画面推理速度，可运行下面的命令。每档先预热两帧，再运行约 5 秒，输出实际采样率、最大单帧处理时长和空画面误检数。这些数据不能用于评估真实人员检测准确率。
+
+```sh
+for rate in 2 5 10; do
+  HAWKEYE_BENCH_FPS=$rate node --test tests/model-browser.mjs
+done
+```
+
+`tests/mobile-ci.sh` 中的 `tests/tracking.cjs` 用合成视频和模拟检测框验证浏览器、离线队列、后端与复核页。只在隔离服务和一次性测试库运行。
+
 ### 容器演示
 
 使用支持 `--wait` 的 Docker Compose，确保开发 Web 和数据库的回环端口可用。以下演示会追加合成数据。
