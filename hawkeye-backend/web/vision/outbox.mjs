@@ -59,7 +59,7 @@ function inspect(db,fn) {
     const store=tx.objectStore('frames')
     let result,error
     tx.oncomplete=()=>resolve(result)
-    tx.onabort=()=>reject(error || Error('本机写入失败，请检查浏览器存储空间'))
+    tx.onabort=()=>reject(error || Error('本机写入失败，请检查浏览器存储空间',{cause:tx.error}))
     const records=[]
     store.openCursor().onsuccess=e=>{
       const cursor=e.target.result
@@ -106,6 +106,10 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
   }
   async function deliver(item){
     let result
+    // Rebuild only the upload copy. Retry and review updates keep the stored bytes.
+    if(item.blob.data instanceof ArrayBuffer){
+      item={...item,blob:new Blob([item.blob.data],{type:item.blob.type})}
+    }
     try{result=await send(item)}catch{result=null}
     const ack=result?.ack
     const status=result?.redirected?401:result?.status
@@ -158,13 +162,24 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
     if(stopped)throw Error('待传已暂停，请重新授权')
     try{
       const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
-      const free=await remainingSpace()
-      await inspect(db,(store,rows)=>{
-        const bytes=rows.reduce((sum,r)=>sum+r.blob.size,0)
-        const issue=admission(rows.length,bytes,record.blob.size,free)
-        if(issue)throw Error(issue)
-        store.add({...record,key,queuedAt:Date.now()})
-      })
+      const queuedAt=Date.now()
+      async function persist(blob){
+        const free=await remainingSpace()
+        await inspect(db,(store,rows)=>{
+          const bytes=rows.reduce((sum,r)=>sum+r.blob.size,0)
+          const issue=admission(rows.length,bytes,blob.size,free)
+          if(issue)throw Error(issue)
+          store.add({...record,key,queuedAt,blob})
+        })
+      }
+      try{await persist(record.blob)}
+      catch(err){
+        // Some storage engines reject Blobs even with ample quota. Retry only
+        // after abort, outside the transaction, and repeat admission atomically.
+        if(!['UnknownError','DataCloneError'].includes(err.cause?.name??err.name))throw err
+        const data=await record.blob.arrayBuffer()
+        await persist({data,size:data.byteLength,type:record.blob.type})
+      }
       report('已在本机保存，等待服务器确认',stats.count+1)
     }catch(err){
       missed++

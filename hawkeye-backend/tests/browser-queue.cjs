@@ -14,6 +14,7 @@ const device='WEB-QUEUE-CI'
     p.setDefaultTimeout(15000)
     await p.route('**/*',r=>r.request().url().startsWith(url+'/')?r.continue():r.abort())
     await p.addInitScript(()=>{
+      if(location.href==='about:blank')return
       navigator.mediaDevices.getUserMedia=async()=>{
         const c=document.createElement('canvas')
         setInterval(()=>c.getContext('2d').fillRect(0,0,100,120),80)
@@ -80,12 +81,34 @@ const device='WEB-QUEUE-CI'
     await start()
     await p.context().setOffline(true)
     await snap()
+    // Simulate a storage engine that aborts Blob writes but accepts raw bytes.
+    // Keep a normal capture in the same queue to exercise mixed records.
+    await p.evaluate(()=>{
+      const add=IDBObjectStore.prototype.add
+      IDBObjectStore.prototype.add=function(row){
+        if(this.name==='frames' && row.blob instanceof Blob){
+          window.failedKey=row.key
+          const tx=this.transaction
+          Object.defineProperty(tx,'error',{value:new DOMException('Blob write failed','UnknownError')})
+          tx.abort()
+          return
+        }
+        return add.call(this,row)
+      }
+    })
     await snap()
+    const failedKey=await p.evaluate(()=>window.failedKey)
+    assert.match(failedKey,/^[0-9a-f]{32}$/)
     assert.equal(await count(),2)
+    await p.goto('about:blank')
     await p.context().setOffline(false)
-    await p.reload()
+    const recovered=p.waitForResponse(async r=>r.url()===url+'/upload' && r.ok() &&
+      (await r.json()).request_id===failedKey)
+    await p.goto(camera)
+    await recovered
     await wait('本机无待传')
     assert.equal((await captures()).length,3)
+    console.log('web mixed queue recovers a failed Blob write with the original request ID PASS')
 
     await start()
     await p.route(url+'/upload',r=>r.fulfill({status:409}),{times:1})
