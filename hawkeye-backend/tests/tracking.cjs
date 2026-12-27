@@ -27,6 +27,7 @@ const base='http://127.0.0.1:18081'
    window.Worker=class {
     constructor(){queueMicrotask(()=>this.onmessage({data:{ready:true}}))}
     postMessage(){
+     window.inferences=(window.inferences||0)+1
      const boxes=[]
      for(const x of window.targets||[80])boxes.push({x,y:180,w:80,h:140,score:.875})
      queueMicrotask(()=>this.onmessage({data:{boxes}}))
@@ -41,6 +42,7 @@ const base='http://127.0.0.1:18081'
   const start=page.locator('#start')
   assert.ok(!await page.locator('#tracking').isChecked())
   await page.locator('#tracking').check()
+  assert.ok(await page.locator('#behaviorRow').isHidden())
   await page.locator('#rate').selectOption('5')
   await page.locator('#dwell').selectOption('3')
   await start.click()
@@ -94,6 +96,43 @@ const base='http://127.0.0.1:18081'
   assert.match(await page.locator('.he-track output').innerText(),/\+0 ms/)
   assert.equal(await page.locator('.he-track circle[fill="#ffd281"]').count(),1)
   assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))
+  // Without a Windows client, a configured browser independently observes
+  // a crossing, sustained entry and a second person, all while offline.
+  await page.goto(base+'/camera?id=BEHAVIOR-CI')
+  const eventsForDevice=async()=> (await (await client.get(base+'/api/events?device_id=BEHAVIOR-CI')).json()).events
+  await page.locator('#tracking').check()
+  assert.ok(!await page.locator('#behavior').isChecked())
+  await page.locator('#behavior').check()
+  assert.ok(await page.locator('#zone').isHidden())
+  assert.match(await page.locator('#rule').innerText(),/逆行/)
+  await page.locator('#rate').selectOption('5')
+  await page.evaluate(()=>{window.targets=[250]})
+  await start.click()
+  await page.waitForFunction(()=>window.inferences>=3)
+  await page.evaluate(()=>{window.targets=[310]})
+  await page.waitForFunction(()=>document.querySelector('#sync').textContent.includes('待传 2 张'))
+  await page.evaluate(()=>{window.targets=[310,60]})
+  await page.waitForFunction(()=>document.querySelector('#sync').textContent.includes('待传 3 张'))
+  assert.equal((await eventsForDevice()).length,0)
+  await page.evaluate(()=>{window.connected=true;window.dispatchEvent(new Event('online'))})
+  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('3 张'))
+  await start.click()
+  const behaviorRows=(await eventsForDevice()).reverse()
+  assert.equal(behaviorRows.length,3)
+  assert.deepEqual(behaviorRows.map(e=>e.Rule.hits.map(h=>h.id)),[
+    ['person','gate','wrong-way'],['person','enter'],['person','gather']])
+  assert.deepEqual(behaviorRows.map(e=>e.Rule.risk_level),['warning','attention','warning'])
+  assert.ok(behaviorRows.every(e=>e.Rule.rule_version===e.Rule.observation.behavior.version))
+  assert.ok(behaviorRows[2].Rule.observation.behavior.crowd.length>=2)
+  assert.ok(!behaviorRows[2].Rule.observation.track)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.goto(base+'/app')
+  await page.locator('[data-history="'+behaviorRows[0].ID+'"]').click()
+  await page.locator('#he-log').getByText(/逆行 · 正侧 → 负侧/).first().waitFor()
+  await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
+  await page.locator('.he-track line').first().waitFor({state:'attached'})
+  assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))
+  console.log('Offline crossing, wrong way, dwell, crowd and review overlay PASS')
   assert.deepEqual(errors,[])
   console.log('Independent offline dwell, simultaneous alerts, session isolation and timeline PASS',
     tracks.map(t=>[t.samples.length,t.samples.at(-1).ms-t.samples[0].ms]))

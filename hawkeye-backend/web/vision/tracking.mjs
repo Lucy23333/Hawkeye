@@ -52,14 +52,16 @@ function associate(tracks,candidates,ms){
 export class Tracker {
   tracks=[]
   next=1
-  constructor({strict=false,dwellMs=0,zone=null}={}){
+  constructor({strict=false,dwellMs=0,zone=null,behavior=null}={}){
     this.required=strict?3:2
     this.dwell=dwellMs
     this.zone=zone
+    this.behavior=behavior
   }
   // No frames is not an empty scene. Break unfinished dwell, suspend motion
   // prediction and preserve the alert latch until fresh misses confirm loss.
   interrupt(){
+    this.behavior?.interrupt()
     for(const t of this.tracks){
       t.samples=[]
       t.missing=undefined
@@ -71,7 +73,10 @@ export class Tracker {
   observe({seq,ms,width,height,boxes,dx=0,dy=0}){
     if(![seq,ms,width,height].every(Number.isSafeInteger)||ms<0||seq<1||width<1||height<1||
        seq<=this.seq||ms<=this.ms)throw Error('无效或重复的观测帧')
-    if(this.width!==width||this.height!==height)this.tracks=[]
+    if(this.width!==width||this.height!==height){
+      this.tracks=[]
+      this.behavior?.reset()
+    }
     if(ms-this.previous>gap)this.interrupt()
     this.seq=seq
     this.previous=this.ms=ms
@@ -121,7 +126,8 @@ export class Tracker {
       lost.push(t.id)
       return true
     })
-    const visible=[],alerts=[]
+    const visible=[],alerts=[],events=[]
+    const groups=this.behavior?.scene(ms,points,this.required,events)||[]
     for(const [index,c] of strong.entries()){
       if(c.ambiguous)continue
       let t=c.track
@@ -130,7 +136,10 @@ export class Tracker {
         t={id:this.next++,box:c.box,last:ms,vx:0,vy:0,samples:[],alerted:false}
         this.tracks.push(t)
       }
-      if(!t.alerted){
+      if(this.behavior){
+        this.behavior.target(t,{seq,ms,box:c.box,score:c.score},this.required,
+          {point_index:index,width,height},events)
+      }else if(!t.alerted){
         t.samples.push({seq,ms,box:c.box,score:c.score})
         // At 10 Hz the 10 s dwell fits. Keep the start if sampling faster.
         if(t.samples.length>110)t.samples.splice(1,1)
@@ -144,6 +153,6 @@ export class Tracker {
       }
       visible.push({id:t.id,box:c.box,elapsed:t.elapsed,alerted:t.alerted})
     }
-    return {visible,alerts,lost,departed,points,overflow}
+    return {visible,alerts,lost,departed,points,overflow,events,groups}
   }
 }

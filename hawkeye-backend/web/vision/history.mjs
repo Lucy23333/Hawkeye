@@ -49,7 +49,7 @@ async function get(path){
  return response.json()
 }
 // Plot only sampled positions. No interpolated frames or inferred identity.
-function trackDiagram(track){
+function trackDiagram(track,rules){
  const {samples,width,height}=track
  const block=el('div')
  block.className='he-track'
@@ -62,6 +62,12 @@ function trackDiagram(track){
  const plot=shape('svg',{viewBox:'0 0 640 '+h,role:'img','aria-label':'目标框和已采样的脚点示意图'})
  const box=shape('rect',{fill:'#73e6c726',stroke:'#73e6c7','stroke-width':3})
  const dots=samples.map(({box:[l,,r,b]})=>shape('circle',{cx:(l+r)*320,cy:b*h,r:5}))
+ for(const rule of rules){
+  const [x,y,u,v]=rule.line||rule.zone
+  const attrs={stroke:'#ffd281','stroke-width':2,'stroke-dasharray':'8 5',fill:'none'}
+  plot.append(rule.line?shape('line',{...attrs,x1:x*640,y1:y*h,x2:u*640,y2:v*h})
+    :shape('rect',{...attrs,x:x*640,y:y*h,width:(u-x)*640,height:(v-y)*h}))
+ }
  plot.append(box,...dots)
  const range=el('input'),value=el('output')
  range.type='range'
@@ -92,15 +98,26 @@ function reviewPanel(data,current){
  const summary=ruleSummary(rule)
  if(summary)panel.append(text('strong',riskLabel(rule)+' · '+summary))
  if(rule?.rule_version){
+  const candidate=rule.observation?.behavior
+  if(candidate&&rule.reason)panel.append(text('p',rule.reason))
   const details=el('details')
   details.append(text('summary','查看判定依据'))
   details.append(text('small','版本 '+rule.rule_version,'he-note'))
+  if(candidate){
+   details.append(text('div','采集端触发 '+candidate.ids.join('、')))
+   if(candidate.version!==rule.rule_version)details.append(text('small','采集时版本 '+candidate.version,'he-note'))
+   if(candidate.crowd){
+    const frames=candidate.crowd
+    details.append(text('div','可见人数采样 '+frames.length+' 帧 · 跨度 '+(frames.at(-1).ms-frames[0].ms)+' ms'))
+   }
+  }
   const inputs=['布防 '+rule.window,rule.policy?.calibration?'标定 '+rule.policy.calibration:'',rule.observation?.model?'模型 '+rule.observation.model:'']
   details.append(text('div',inputs.filter(Boolean).join(' · ')))
   for(const hit of rule.hits||[]){
    const def=rule.policy?.rules?.find(r=>r.id===hit.id)
    const bounds=def?.zone?'区域 '+def.zone.join(', '):def?.line?'警戒线 '+def.line.join(', ')+' · '+({positive:'正向',negative:'反向',both:'双向'})[def.direction]:''
    details.append(text('div',hit.id+' · '+riskLabel({risk_level:hit.level})+' · '+hit.count+' 人 / 阈值 '+(def?.min_people||1)+' 人'))
+   if(def?.hold_ms)details.append(text('small','持续阈值 '+def.hold_ms/1000+' 秒','he-note'))
    if(bounds)details.append(text('small',bounds,'he-note'))
   }
   panel.append(details)
@@ -110,8 +127,9 @@ function reviewPanel(data,current){
   const details=el('details'),samples=track.samples
   details.append(text('summary','查看目标 #'+track.track_id+' 轨迹 · '+samples.length+' 帧'))
   details.append(text('small','本次采集内的临时编号，无法确认身份 · 会话 '+track.session_id,'he-note'))
-  details.append(text('div',track.width+' × '+track.height+' · 连续 '+track.required+' 帧确认 · 最短停留 '+track.dwell_ms/1000+' 秒'))
-  details.append(trackDiagram(track))
+  details.append(text('div',track.width+' × '+track.height+' · 连续 '+track.required+' 帧确认'+(rule.observation.behavior?' · 采用设备规则':' · 最短停留 '+track.dwell_ms/1000+' 秒')))
+  const geometry=(rule.policy?.rules||[]).filter(r=>r.behavior&&rule.hits?.some(hit=>hit.id===r.id))
+  details.append(trackDiagram(track,geometry))
   panel.append(details)
  }
  if(data.filename){
@@ -121,7 +139,7 @@ function reviewPanel(data,current){
   photo.rel='noopener'
   panel.append(photo)
  }
- if(rule?.reason)panel.append(text('p',rule.reason))
+ if(rule?.reason&&!rule.observation?.behavior)panel.append(text('p',rule.reason))
  if(ids.length>1){
   panel.append(text('small','同一事件共 '+ids.length+' 张抓拍，复核结论将应用到全部。','he-note'))
   for(const id of ids){

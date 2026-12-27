@@ -264,7 +264,7 @@ func (m mobileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case r.URL.Path == "/identity":
 			reply(w, map[string]string{"id": id})
 		case r.URL.Path == "/camera":
-			renderTemplate(w, "camera.html", id)
+			renderCamera(w, id, id)
 		case strings.HasPrefix(r.URL.Path, "/vision/"):
 			web.Vision(w, r)
 		default:

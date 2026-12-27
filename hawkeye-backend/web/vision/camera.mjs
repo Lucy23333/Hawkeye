@@ -3,6 +3,7 @@ import {outbox} from './outbox.mjs'
 import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
 import {LocalDetector} from './inference.mjs'
+import {Behavior} from './behavior.mjs'
 import {Tracker} from './tracking.mjs'
 
 const randomID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
@@ -12,6 +13,9 @@ const overlay = document.querySelector('canvas')
 const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
 const eco = el('eco'), strict = el('strict'), timing = el('timing')
 const tracking=el('tracking'),rate=el('rate')
+const behavior=el('behavior')
+const profile=JSON.parse(document.body.dataset.behavior||'null')
+const usesBehavior=()=>auto.checked&&tracking.checked&&profile&&behavior.checked
 const state = el('state'), stats = el('stats'), network = el('network')
 const mobile = document.body.dataset.mobile
 const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
@@ -24,7 +28,7 @@ const edges = ['left','top','right','bottom'].map(el)
 const presets = {left:[0,0,50,100],right:[50,0,100,100],lower:[0,50,100,100],center:[25,25,75,75]}
 const zoneHelp = el('zoneHint').textContent
 function readZone() {
-  if (!auto.checked || zone.value === 'all') return null
+  if (usesBehavior() || !auto.checked || zone.value === 'all') return null
   const [left,top,right,bottom] = edges.map(input=>input.valueAsNumber/100)
   if (edges.some(input=>!input.validity.valid) || !(left<right && top<bottom)) return false
   return {left,top,right,bottom}
@@ -45,7 +49,7 @@ function setBounds(values) {
   showZone()
 }
 function lockRules(locked) {
-  for (const control of [auto,eco,strict,zone,dwell,tracking,rate,...edges]) control.disabled = locked
+  for (const control of [auto,eco,strict,zone,dwell,tracking,rate,behavior,...edges]) control.disabled = locked
   map.classList.toggle('locked',locked)
   drag = null
 }
@@ -338,10 +342,25 @@ function interrupt(run){
 }
 
 function trackSample(run,draw,image,scale,sample){
-  const {visible,alerts,lost,points,overflow}=run.tracker.observe(sample)
+  const {visible,alerts,lost,points,overflow,events,groups}=run.tracker.observe(sample)
+  if(run.tracker.behavior){
+    draw.strokeStyle='#ffd281'
+    draw.setLineDash([9/scale,5/scale])
+    for(const rule of profile.rules){
+      const [x,y,u,v]=rule.line||rule.zone
+      if(rule.zone)draw.strokeRect(x*image.width,y*image.height,(u-x)*image.width,(v-y)*image.height)
+      else{
+        draw.beginPath()
+        draw.moveTo(x*image.width,y*image.height)
+        draw.lineTo(u*image.width,v*image.height)
+        draw.stroke()
+      }
+    }
+    draw.setLineDash([])
+  }
   draw.strokeStyle=draw.fillStyle='#73e6c7'
   draw.font='bold '+Math.round(17/scale)+'px system-ui'
-  const labels=[]
+  const labels=[...groups]
   for(const {id,box,elapsed,alerted} of visible){
     const [l,t,r,b]=box
     draw.strokeRect(l*image.width,t*image.height,(r-l)*image.width,(b-t)*image.height)
@@ -350,8 +369,8 @@ function trackSample(run,draw,image,scale,sample){
   }
   if(overflow)labels.push('跟踪容量已满，可能漏报')
   stats.textContent=[...labels,...lost.map(id=>'#'+id+' 暂时丢失')].join(' · ')||'未检测到范围内人员'
-  for(const alert of alerts){
-    const observed=observation(randomID(),points,{session_id:run.session,...alert})
+  for(const {track,behavior} of [...events,...alerts.map(track=>({track}))]){
+    const observed=observation(randomID(),points,track&&{session_id:run.session,...track},behavior)
     capture(run,image,points.length,observed,run.lastSample)
   }
 }
@@ -503,7 +522,8 @@ start.onclick = async () => {
     waitingSince:Date.now(),requests:new Set(),zone:bounds,revision:0,
     presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
   if(auto.checked&&tracking.checked){
-    run.tracker=new Tracker({strict:strict.checked,dwellMs:Number(dwell.value)*1000,zone:bounds})
+    run.tracker=new Tracker({strict:strict.checked,dwellMs:Number(dwell.value)*1000,zone:bounds,
+      behavior:usesBehavior()?new Behavior(profile):null})
     run.session=randomID()
     run.fps=eco.checked?1:Number(rate.value)
   }
@@ -551,6 +571,17 @@ function describe() {
   const scope = zone.value==='all'?'画面':'区域'
   const wait = dwell.value==='0'?'':'且停留满 '+dwell.value+' 秒'
   el('rateRow').hidden=!tracking.checked||eco.checked
+  el('behaviorRow').hidden=!profile||!tracking.checked
+  zone.parentElement.hidden=dwell.parentElement.hidden=!!usesBehavior()
+  if(usesBehavior()){
+    const names={dwell:'入区停留',loiter:'疑似徘徊',crowd:'区域聚集',cross:'越线'}
+    const rules=profile.rules.map(r=>{
+      if(r.line)return r.direction==='both'?'双向越线':'逆行（'+(r.direction==='positive'?'负侧到正侧':'正侧到负侧')+'）'
+      return names[r.behavior]+(r.min_people>1?' ≥ '+r.min_people+' 人':'')+' '+(r.hold_ms||0)/1000+' 秒'
+    })
+    el('rule').textContent='全画面跟踪，按设备标定抓拍。'+rules.join('、')+'。仅统计可见人员，提醒需人工复核。'
+    return
+  }
   if(auto.checked&&tracking.checked){
     el('rule').textContent='每秒最多 '+(eco.checked?1:rate.value)+' 帧。'+scope+'内逐人连续确认'+count+'次'+wait+'后各抓拍一次，附触发前轨迹。编号仅限本次采集。遮挡或交叉可能导致错认、重复或漏报。'
     return
@@ -561,7 +592,7 @@ function describe() {
     (eco.checked || strict.checked || wait?'短暂经过可能漏报。':'') :
     '仅手动抓拍，不自动识别或预警。'
 }
-tracking.onchange = rate.onchange = auto.onchange = eco.onchange = strict.onchange = describe
+behavior.onchange = tracking.onchange = rate.onchange = auto.onchange = eco.onchange = strict.onchange = describe
 describe()
 preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
 snap.onclick = ()=>{

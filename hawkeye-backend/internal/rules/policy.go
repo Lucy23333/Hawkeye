@@ -21,6 +21,8 @@ type Policy struct {
 }
 
 type Rule struct {
+	Behavior  string    `json:"behavior,omitempty"`
+	Hold      int64     `json:"hold_ms,omitempty"`
 	ID        string    `json:"id"`
 	Min       int       `json:"min_people"`
 	Level     string    `json:"level"`
@@ -30,10 +32,11 @@ type Rule struct {
 }
 
 type Observation struct {
-	Track   *TrackEvidence `json:"track,omitempty"`
-	Episode string         `json:"episode_id,omitempty"`
-	Model   string         `json:"model,omitempty"`
-	Points  []Point        `json:"points,omitempty"`
+	Behavior *Candidate     `json:"behavior,omitempty"`
+	Track    *TrackEvidence `json:"track,omitempty"`
+	Episode  string         `json:"episode_id,omitempty"`
+	Model    string         `json:"model,omitempty"`
+	Points   []Point        `json:"points,omitempty"`
 }
 
 type Point struct {
@@ -43,9 +46,10 @@ type Point struct {
 }
 
 type Hit struct {
-	ID    string `json:"id"`
-	Level string `json:"level"`
-	Count int    `json:"count"`
+	Detail string `json:"detail,omitempty"`
+	ID     string `json:"id"`
+	Level  string `json:"level"`
+	Count  int    `json:"count"`
 }
 
 type Notification struct {
@@ -112,7 +116,7 @@ func ParsePolicies(raw string) (map[string]*Policy, error) {
 			} else if r.Direction != "" {
 				valid = false
 			}
-			if !valid {
+			if !valid || !r.validBehavior() {
 				return nil, fmt.Errorf("invalid policy %d rule %d", i, j)
 			}
 			ids[r.ID] = true
@@ -138,7 +142,7 @@ func parseObservation(raw string, d Decision) (*Observation, error) {
 			return nil, bad
 		}
 	}
-	if o.Track != nil && !o.Track.valid(&o) {
+	if o.Track != nil && !o.Track.valid(&o) || o.Behavior != nil && !o.Behavior.valid(&o) {
 		return nil, bad
 	}
 	return &o, nil
@@ -163,6 +167,12 @@ func (r Rule) matches(p Point) bool {
 		(r.Direction == "both" || r.Direction == "positive" && b > 0 || r.Direction == "negative" && b < 0)
 }
 
+// Version binds the camera geometry to the same configuration as the decision.
+func (p *Policy) Version(window string) string {
+	config, _ := json.Marshal([]any{1, window, p})
+	return fmt.Sprintf("%x", sha256.Sum256(config))
+}
+
 // Evaluate follows Schedule.Decide and precedes the late-arrival annotation.
 // Save the exact policy, observations and schedule, even on non-alerts.
 func (d *Decision) Evaluate(p *Policy, raw string) error {
@@ -171,8 +181,7 @@ func (d *Decision) Evaluate(p *Policy, raw string) error {
 		return err
 	}
 	d.Schema, d.Policy, d.Observation = 1, p, o
-	config, _ := json.Marshal([]any{d.Schema, d.Window, p})
-	d.Version = fmt.Sprintf("%x", sha256.Sum256(config))
+	d.Version = p.Version(d.Window)
 	d.Risk = "record"
 	d.Hits = nil
 	if d.Status != "alert" {
@@ -183,12 +192,18 @@ func (d *Decision) Evaluate(p *Policy, raw string) error {
 		base = p.Base
 	}
 	d.Risk = base
-	d.Hits = []Hit{{"person", base, *d.People}}
+	d.Hits = []Hit{{ID: "person", Level: base, Count: *d.People}}
 	d.Reason = fmt.Sprintf("布防时段检测到 %d 人", *d.People)
+	if o != nil && o.Behavior != nil && o.Behavior.Version != d.Version {
+		d.Reason += " · 行为配置已变更，仅核对单帧"
+	}
 	if p != nil {
 		for _, r := range p.Rules {
 			n := *d.People
-			if r.Zone != nil || r.Line != nil {
+			detail := ""
+			if r.Behavior != "" {
+				n, detail = r.evidence(o, d.Version)
+			} else if r.Zone != nil || r.Line != nil {
 				n = 0
 				if o != nil {
 					for _, pt := range o.Points {
@@ -201,8 +216,12 @@ func (d *Decision) Evaluate(p *Policy, raw string) error {
 			if n < r.Min {
 				continue
 			}
-			d.Hits = append(d.Hits, Hit{r.ID, r.Level, n})
-			d.Reason += fmt.Sprintf(" · %s 命中 %d 人", r.ID, n)
+			d.Hits = append(d.Hits, Hit{ID: r.ID, Level: r.Level, Count: n, Detail: detail})
+			if detail != "" {
+				d.Reason += " · " + r.ID + " " + detail
+			} else {
+				d.Reason += fmt.Sprintf(" · %s 命中 %d 人", r.ID, n)
+			}
 			if levels[r.Level] > levels[d.Risk] {
 				d.Risk = r.Level
 			}
@@ -231,7 +250,7 @@ func (d *Decision) Group(id int64, previous *Decision) {
 	if previous == nil || d.Status != "alert" || previous.Status != "alert" || previous.Notification == nil ||
 		previous.Incident <= 0 || d.Policy == nil || d.Policy.MergeSeconds == 0 || previous.Version != d.Version ||
 		d.Observation == nil || d.Observation.Episode == "" || previous.Observation == nil ||
-		d.Observation.Track != nil || previous.Observation.Track != nil || d.Observation.Episode != previous.Observation.Episode {
+		d.Observation.Independent() || previous.Observation.Independent() || d.Observation.Episode != previous.Observation.Episode {
 		return
 	}
 	gap := d.ReceivedMS - previous.ReceivedMS
@@ -249,3 +268,5 @@ func (d *Decision) Group(id int64, previous *Decision) {
 		d.Notification.Peak = previous.Notification.Peak
 	}
 }
+
+func (o *Observation) Independent() bool { return o.Track != nil || o.Behavior != nil }

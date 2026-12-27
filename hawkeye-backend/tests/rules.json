@@ -8,5 +8,17 @@
       {"id":"door","min_people":1,"level":"warning","zone":[0.5,0,1,1]},
       {"id":"exit","min_people":1,"level":"emergency","line":[0.5,0,0.5,1],"direction":"negative"}
     ]
+  },
+  {
+    "device_id": "BEHAVIOR-CI",
+    "calibration": "lab-v2",
+    "base_level": "record",
+    "rules": [
+      {"id":"enter","behavior":"dwell","zone":[0.5,0.1,1,1],"hold_ms":1000,"min_people":1,"level":"attention"},
+      {"id":"gate","behavior":"cross","line":[0.5,0.2,0.5,0.8],"direction":"both","min_people":1,"level":"attention"},
+      {"id":"wrong-way","behavior":"cross","line":[0.5,0.2,0.5,0.8],"direction":"negative","min_people":1,"level":"warning"},
+      {"id":"patrol","behavior":"loiter","zone":[0,0,1,1],"hold_ms":4000,"min_people":1,"level":"attention"},
+      {"id":"gather","behavior":"crowd","zone":[0,0,1,1],"hold_ms":1000,"min_people":2,"level":"warning"}
+    ]
   }
 ]

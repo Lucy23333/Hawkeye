@@ -136,10 +136,10 @@ async function exercise(){
 
 test('Chrome reports frame and inference interruptions, pause, recovery and final queue drain',async()=>{
   const read=path=>readFile(new URL('../web/'+path,import.meta.url),'utf8')
-  const html=(await read('templates/camera.html')).replace('{{if .}}{{.}}{{end}}','')
+  const html=(await read('templates/camera.html')).replace('{{.Mobile}}','').replace('{{.Behavior}}','')
     .replace('<script type="module" src="/vision/camera.mjs"></script>','')
   const modules=new Map()
-  for(const name of ['camera','health','detection','outbox','camera-theme','incident','tracking','inference']){
+  for(const name of ['camera','health','detection','outbox','camera-theme','incident','tracking','inference','behavior']){
     const path='vision/'+name+'.mjs'
     modules.set('/'+path,await read(path))
   }

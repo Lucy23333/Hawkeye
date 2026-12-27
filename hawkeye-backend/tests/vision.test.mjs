@@ -321,3 +321,90 @@ test('a stalled local detector has no backlog and never accepts a late result',a
   worker.onmessage({data:{boxes:[person(100)]}})
   await assert.rejects(d.detect(new ArrayBuffer(1)),/未就绪/)
 })
+
+import {Behavior} from '../web/vision/behavior.mjs'
+const version='c'.repeat(64),zone=[0,0,1,1]
+const monitor=(...rules)=>new Tracker({behavior:new Behavior({version,rules})})
+const gate={id:'gate',behavior:'cross',line:[.5,.2,.5,.8],direction:'both'}
+
+test('behavior dwell: distinct clocks, edge chatter, sustained exit and re-entry',()=>{
+  const t=monitor({id:'door',behavior:'dwell',zone:[.5,0,1,1],hold_ms:1000})
+  const hits=[]
+  const observe=(ms,...xs)=>{
+    for(const event of sample(t,ms,...xs.map(x=>person(x))).events)hits.push([ms,event.track.track_id])
+  }
+  ;[317,325,318,326,340,355,350,325,315,345,350,350,300,285,285,310,350,355,360]
+    .forEach((x,i)=>observe(i*500,x,...(i>=5?[510]:[])))
+  assert.deepEqual(hits,[[3000,1],[3500,2],[9000,1]])
+})
+
+test('finite directed crossing, return, exact line, extension, weak link and interruption',()=>{
+  function sequence(xs,rule=gate){
+    const t=monitor(rule)
+    return xs.flatMap((x,i)=>sample(t,i*400,person(Math.abs(x),x<0?.25:.9)).events.map(e=>e.track.samples.at(-1).seq))
+  }
+  const roundTrip=[255,285,320,355,370,365,340,315,285]
+  assert.deepEqual(sequence(roundTrip),[4,9])
+  assert.deepEqual(sequence(roundTrip,{...gate,direction:'positive'}),[9])
+  assert.deepEqual(sequence(roundTrip,{...gate,direction:'negative'}),[4])
+  assert.deepEqual(sequence(roundTrip,{...gate,line:[.5,.5,.5,.9]}),[])
+  assert.deepEqual(sequence(roundTrip,{...gate,line:[.5,.4375,.5,.9]}),[])
+  for(const xs of [[290,320,320,350],[310,315,325,317,310],[300,-315,345],[290,317,324,318,290]]){
+    assert.deepEqual(sequence(xs),[])
+  }
+  const t=monitor(gate)
+  sample(t,0,person(290))
+  assert.equal(sample(t,1600,person(350)).events.length,0)
+})
+
+test('loiter window rejects waiting, jitter and queues, triggers once on repeated returns',()=>{
+  const run=xs=>{
+    const t=monitor({id:'check',behavior:'loiter',zone,hold_ms:4000})
+    return xs.flatMap((x,i)=>sample(t,i*250,person(x)).events)
+  }
+  for(const dx of [()=>0,i=>i%2?6:-6,i=>i*5])
+    assert.equal(run(Array.from({length:42},(_,i)=>180+dx(i))).length,0)
+  const walk=[200,240,280,320,360,320,280,240,200,240,280,320,360,320,280,240,200]
+  const hits=run([...walk,...walk])
+  assert.equal(hits.length,1)
+  assert.equal(hits[0].track.samples.at(-1).ms,4000)
+  assert.equal(hits[0].track.samples.length,17)
+})
+
+test('visible crowd needs sustained occupancy and real recovery, no reset on stalls',()=>{
+  const t=monitor({id:'busy',behavior:'crowd',zone,hold_ms:1000,min_people:2})
+  const alerts=[]
+  for(const [i,n] of [2,1,2,2,2,1,2,2,2,1,1,1,1,1,2,2,2].entries()){
+    if(i===6)t.interrupt()
+    const {events}=sample(t,500*i,...[person(100),person(500)].slice(0,n))
+    for(const {behavior,track} of events){
+      assert.equal(track,undefined)
+      assert.equal(behavior.crowd.length,3)
+      alerts.push(i)
+    }
+  }
+  assert.deepEqual(alerts,[4,16])
+})
+
+test('behavior snapshots are immutable and fit the offline observation budget',()=>{
+  const t=monitor({id:'busy',behavior:'crowd',zone,hold_ms:4000,min_people:8},
+    {id:'wait',behavior:'dwell',zone,hold_ms:8000})
+  const boxes=Array.from({length:64},(_,i)=>person(40+i*8))
+  const hits=[]
+  for(let i=0;i<150;i++)hits.push(...sample(t,100*i,...boxes).events)
+  assert.equal(hits.length,33)
+  assert.equal(hits[0].behavior.crowd.length,41)
+  assert.equal(hits[1].track.samples.length,81)
+  for(const {track,behavior} of hits){
+    const raw=observation(version.slice(0,32),Array(64).fill({x:.1234,y:.5678}),
+      track&&{session_id:version.slice(0,32),...track},behavior)
+    assert.ok(raw.length<16384)
+  }
+})
+
+test('slow sampling discards old positions before a later crossing',()=>{
+  const t=monitor(gate)
+  for(let i=0;i<80;i++)sample(t,i*1000,person(295))
+  const {events}=sample(t,80000,person(340))
+  assert.equal(events[0].track.samples[0].ms,70000)
+})

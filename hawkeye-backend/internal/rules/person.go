@@ -117,3 +117,5 @@ func (s Schedule) Decide(now time.Time, source, count, replay string) (Decision,
 	}
 	return d, nil
 }
+
+func (s Schedule) Window() string { return s.label }

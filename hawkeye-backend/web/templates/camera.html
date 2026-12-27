@@ -65,7 +65,7 @@ figure #idle p,figure #idle small{color:#d2e7ea}
 figure #device,figure svg{color:#98ecde}
 </style>
 </head>
-<body data-mobile="{{if .}}{{.}}{{end}}">
+<body data-mobile="{{.Mobile}}" data-behavior="{{.Behavior}}">
 <main>
 <header><div><strong>HAWKEYE / WEB</strong><h1>自动值守</h1></div><a id="back" href="/app">返回管理端</a></header>
 <div class="grid">
@@ -85,6 +85,7 @@ figure #device,figure svg{color:#98ecde}
     <p id="rule">连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
     <div id="options">
       <label>逐人跟踪（实验）<input id="tracking" type="checkbox" aria-describedby="rule"></label>
+      <label id="behaviorRow" hidden>仅按行为规则抓拍<input id="behavior" type="checkbox" aria-describedby="rule"></label>
       <label id="rateRow" hidden>目标采样率<select id="rate">
         <option value="2">2 帧/秒</option><option value="5">5 帧/秒</option><option value="10">10 帧/秒</option>
       </select></label>

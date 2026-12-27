@@ -177,7 +177,11 @@ func CameraHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; base-uri 'none'")
-	renderTemplate(w, "camera.html", nil)
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		id = "WEB-01"
+	}
+	renderCamera(w, id, "")
 }
 
 //中间件

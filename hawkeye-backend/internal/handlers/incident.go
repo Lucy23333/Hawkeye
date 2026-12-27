@@ -35,7 +35,7 @@ func lockDevice(tx *sql.Tx, device string) error {
 }
 
 func previousAlert(tx *sql.Tx, device string, d rules.Decision) (*rules.Decision, string, error) {
-	if d.Status != "alert" || d.Policy == nil || d.Policy.MergeSeconds == 0 || d.Observation == nil || d.Observation.Track != nil || d.Observation.Episode == "" {
+	if d.Status != "alert" || d.Policy == nil || d.Policy.MergeSeconds == 0 || d.Observation == nil || d.Observation.Independent() || d.Observation.Episode == "" {
 		return nil, "open", nil
 	}
 	// Serialize with both other admissions and dispositions, before the first
@@ -48,6 +48,7 @@ func previousAlert(tx *sql.Tx, device string, d rules.Decision) (*rules.Decision
 	err := tx.QueryRow(`SELECT rule_detail,COALESCE(status,'open') FROM events
  WHERE device_id=? AND BINARY device_id=? AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert'
  AND JSON_EXTRACT(rule_detail,'$.observation.track') IS NULL
+ AND JSON_EXTRACT(rule_detail,'$.observation.behavior') IS NULL
  AND JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.observation.episode_id'))=?
  ORDER BY id DESC LIMIT 1`, device, device, d.Observation.Episode).Scan(&raw, &state)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -100,7 +101,7 @@ func decodeRule(raw []byte) (rule json.RawMessage, single bool) {
 // Old records and devices without grouping never need a group lookup.
 func incidentMembers(tx *sql.Tx, id int64, device string, incident int64, detail []byte) ([]int64, error) {
 	var d rules.Decision
-	if json.Unmarshal(detail, &d) != nil || d.Observation == nil || d.Observation.Track != nil || d.Observation.Episode == "" || d.Policy == nil || d.Policy.MergeSeconds == 0 {
+	if json.Unmarshal(detail, &d) != nil || d.Observation == nil || d.Observation.Independent() || d.Observation.Episode == "" || d.Policy == nil || d.Policy.MergeSeconds == 0 {
 		return []int64{id}, nil
 	}
 	rows, err := tx.Query("SELECT id FROM events WHERE device_id=? AND BINARY device_id=? AND "+incidentSQL+"=? ORDER BY id", device, device, incident)

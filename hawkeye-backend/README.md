@@ -28,6 +28,12 @@ done
 
 `tests/mobile-ci.sh` 中的 `tests/tracking.cjs` 用合成视频和模拟检测框验证浏览器、离线队列、后端与复核页。只在隔离服务和一次性测试库运行。
 
+### 行为与可选客户端
+
+[行为规则](../docs/event-rules.md#行为规则实验)的合成反例覆盖边界抖动、穿过延长线、折返、排队、短时遮挡和持续聚集。浏览器决定抓拍时机，Go 独立复算。普通单帧上传无需新增字段。
+
+[Windows 客户端](../Hawkeye.Client/README.md#按需接入和退出)可随时接入现有服务。集成脚本用 `tests/optional-client.cjs` 模拟设备密钥、心跳及回执协议，检查同编号请求在不同设备间隔离、重连去重和撤销后网页独立工作。设置 `HAWKEYE_TEST_DISCONNECT=1` 可增加 62 秒真实心跳超时检查。仅在上述临时测试服务中执行。WPF、原生模型、Edge 和进程重启单独在 Windows x64 上验证。
+
 ### 容器演示
 
 使用支持 `--wait` 的 Docker Compose，确保开发 Web 和数据库的回环端口可用。以下演示会追加合成数据。

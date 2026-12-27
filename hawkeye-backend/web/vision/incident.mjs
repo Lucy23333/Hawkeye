@@ -19,8 +19,8 @@ export function ruleSummary(rule){
 }
 
 // Never infer a line crossing from a potentially ambiguous association.
-export function observation(episode,points,track){
-  const data={episode_id:episode,model:'yolov8n-web-v1',track}
+export function observation(episode,points,track,behavior){
+  const data={episode_id:episode,model:'yolov8n-web-v1',track,behavior}
   if(points.length<=64)data.points=points
   return JSON.stringify(data)
 }
