@@ -9,15 +9,16 @@ import (
 )
 
 func TestSimulationBoundary(t *testing.T) {
-	old := verificationEnabled
-	defer func() { verificationEnabled = old }()
-	verificationEnabled = false
+	old, oldClips := verificationEnabled, clipsEnabled
+	defer func() { verificationEnabled, clipsEnabled = old, oldClips }()
+	verificationEnabled, clipsEnabled = false, false
 	sessionMu.Lock()
 	sessions["simulation-test"] = sessionInfo{Role: "admin", CSRF: "test", Expires: time.Now().Add(time.Minute)}
 	sessionMu.Unlock()
 	defer func() { sessionMu.Lock(); delete(sessions, "simulation-test"); sessionMu.Unlock() }()
 	mux := http.NewServeMux()
 	RegisterVerification(mux)
+	RegisterClips(mux)
 	run := func(method, path, body, csrf string, status int) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -30,7 +31,7 @@ func TestSimulationBoundary(t *testing.T) {
 		}
 	}
 	const api = "/api/verification"
-	for _, path := range []string{api, "/verification"} {
+	for _, path := range []string{api, "/verification", "/clips", "/api/clips"} {
 		run("GET", path, "", "", 404)
 		for _, role := range []string{"operator", "viewer"} {
 			if (sessionInfo{Role: role}).permits(path) {
@@ -38,7 +39,26 @@ func TestSimulationBoundary(t *testing.T) {
 			}
 		}
 	}
+	const clipsAPI = "/api/clips"
+	clipsEnabled = true
+	run("GET", api, "", "", 404)
+	run("GET", clipsAPI, "", "", 200)
+	run("POST", clipsAPI, `{"action":"create","sample":"fall","ttl_seconds":30}`, "", 403)
+	for _, raw := range []string{
+		`{"action":"create","sample":"fall","ttl_seconds":30,"image":"raw"}`,
+		`{"action":"create","sample":"fall","ttl_seconds":30,"sample":"bend"}`,
+		`{"action":"create","sample":"fall","ttl_seconds":null}`,
+		`{"action":"summarize","id":"a","revision":1,"rule":true,"hold":false,"confirm":false,"confirm":true,"scenario":"ok"}`,
+		`{"action":"summarize","id":"a","revision":1,"rule":true,"hold":false,"confirm":true,"scenario":"ok","endpoint":"test"}`,
+		`{"action":"review","id":"a","revision":1,"review":"check","rule":true}`,
+		`{"action":"delete","id":"a"}`,
+		`{"action":"list"}`,
+	} {
+		run("POST", clipsAPI, raw, "test", 400)
+	}
+	clipsEnabled = false
 	verificationEnabled = true
+	run("GET", clipsAPI, "", "", 404)
 	const valid = `{"action":"search","sample":"a"}`
 	run("GET", api, "", "", 200)
 	run("POST", api, valid, "", 403)

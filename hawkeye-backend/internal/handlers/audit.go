@@ -66,7 +66,7 @@ func AuditHTTP(next http.Handler) http.Handler {
 			return
 		default:
 			switch p {
-			case "/verification", "/api/verification", "/login", "/logout", "/app", "/camera", "/manage", "/upload", "/api/preview", "/api/heartbeat", "/api/stream", "/api/events/subscribe", "/api/events", "/api/events/history", "/api/events/update", "/api/queue", "/api/devices", "/api/session", "/api/access/devices", "/api/access/users", "/delete", "/delete_device", "/analyze", "/settings", "/api/upload_avatar", "/api/update_profile", "/pairing", "/beat", "/pair", "/identity":
+			case "/clips", "/api/clips", "/verification", "/api/verification", "/login", "/logout", "/app", "/camera", "/manage", "/upload", "/api/preview", "/api/heartbeat", "/api/stream", "/api/events/subscribe", "/api/events", "/api/events/history", "/api/events/update", "/api/queue", "/api/devices", "/api/session", "/api/access/devices", "/api/access/users", "/delete", "/delete_device", "/analyze", "/settings", "/api/upload_avatar", "/api/update_profile", "/pairing", "/beat", "/pair", "/identity":
 			default:
 				p = "other"
 			}
