@@ -5,6 +5,7 @@ const center=([l,t,r,b])=>[(l+r)/2,(t+b)/2]
 const size=([l,t,r,b])=>[r-l,b-t]
 const limit=32
 const gap=3000
+export const predictionLimitMs=1100
 
 export function originalBox({x,y,w,h,score},dx,dy){
   if(![x,y,w,h,score,dx,dy].every(Number.isFinite)||score<.2||score>1||dx<0||dy<0||dx>=320||dy>=320)return
@@ -24,7 +25,7 @@ function cost(track,box,ms){
   const [w,h]=size(track.box), [u,v]=size(box)
   if(Math.max(w/u,u/w,h/v,v/h)>2.2)return Infinity
   const [x,y]=center(track.box), [a,b]=center(box)
-  const dt=Math.min(1100,ms-track.last)
+  const dt=Math.min(predictionLimitMs,ms-track.last)
   const dist=Math.hypot((a-x-track.vx*dt)/Math.min(.24,w+.045),
                         (b-y-track.vy*dt)/Math.min(.24,h*.55+.045))
   return dist+.2*(Math.abs(Math.log(w/u))+Math.abs(Math.log(h/v)))

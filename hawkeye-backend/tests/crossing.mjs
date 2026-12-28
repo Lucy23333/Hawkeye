@@ -2,7 +2,8 @@
 // Keep the owner of each box separately for per-person scoring and auditing.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {Tracker} from '../web/vision/tracking.mjs'
+import {Tracker,predictionLimitMs} from '../web/vision/tracking.mjs'
+import {sampleGaps} from '../web/vision/incident.mjs'
 import {score,summarize} from './metrics.mjs'
 
 const dwell=3000
@@ -86,7 +87,7 @@ function ownerOf(frame,box){
   return matches[0].owner
 }
 
-function replay({frames},order,pause){
+function replay({frames},order,pause,review){
   const tracker=new Tracker({strict:true,dwellMs:dwell})
   const alarms=[],trace=[],ids=new Map()
   let previousCount=0
@@ -98,7 +99,7 @@ function replay({frames},order,pause){
     const boxes=rows.map(row=>row.box)
     // Experimental control only. When two people were visible, break
     // unfinished dwell beyond the tracker's 1100 ms prediction horizon.
-    if(pause&&previousCount===2&&ms-frames[index-1].ms>1100)tracker.interrupt()
+    if(pause&&previousCount===2&&ms-frames[index-1].ms>predictionLimitMs)tracker.interrupt()
     const {visible,alerts,points}=tracker.observe({seq:index+1,ms,width:640,height:640,boxes})
     previousCount=visible.length
     assert.equal(points.length,strong.length)
@@ -123,7 +124,13 @@ function replay({frames},order,pause){
       assert.equal(a.samples.at(-1).ms,ms)
       assert.ok(ms-a.samples[0].ms>=dwell)
       assert.ok(assignments.some(([who,id])=>who===owner&&id===a.track_id))
-      alarms.push({ms,owner,id:ids.get(a.track_id),mixed:samples.some(who=>who!==owner)})
+      const mixed=samples.some(who=>who!==owner)
+      alarms.push({ms,owner,id:ids.get(a.track_id),mixed})
+      if(review){
+        const gaps=sampleGaps(a.samples)
+        if(gaps.length)review.flagged++
+        if(mixed&&gaps.some(i=>samples[i-1]!==samples[i]))review.switchAtGap++
+      }
     }
   }
   alarms.sort((a,b)=>a.ms-b.ms||a.id-b.id)
@@ -158,7 +165,8 @@ function summary(results){
 }
 for(const pause of [false,true]){
   const mode=pause?'pause':'current'
-  const normal=cases.map(c=>replay(c,'normal',pause))
+  const review={flagged:0,switchAtGap:0}
+  const normal=cases.map(c=>replay(c,'normal',pause,review))
   const results=cases.map((c,i)=>measure(c,normal[i]))
   // Check every time and normalized assignment, including known errors.
   const expected=pause?'f39a0c02e3e89f146c3324ede6f75e889cef01c54c6905544a71c438464737de'
@@ -179,6 +187,8 @@ for(const pause of [false,true]){
     pause?[180,160,6,0,20,53,0,160]:[180,166,6,6,14,53,12,160])
   assert.equal(all.total,normal.reduce((n,r)=>n+r.alarms.length,0))
   console.log(mode,'all',JSON.stringify(all))
+  assert.deepEqual(review,pause?{flagged:0,switchAtGap:0}:{flagged:36,switchAtGap:12})
+  console.log(mode,'sampling gaps',JSON.stringify(review))
   for(const [name] of scenes){
     const s=summary(results.filter((_,i)=>cases[i].name===name))
     if(s.miss||s.duplicates||s.outside||s.switches||s.mixed){

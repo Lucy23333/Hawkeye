@@ -148,7 +148,7 @@ const base='http://127.0.0.1:18081'
   console.log('Offline crossing, wrong way, dwell, crowd and review overlay PASS')
   // At the second alert the detector returns the shared box first. Replay
   // that tie through the served tracker and check both persisted point indices.
-  const captures=await page.evaluate(async()=>{
+  const replay=frames=>page.evaluate(async input=>{
    const {Tracker}=await import('/vision/tracking.mjs')
    const {observation}=await import('/vision/incident.mjs')
    const tracker=new Tracker({strict:true,dwellMs:3000})
@@ -157,32 +157,75 @@ const base='http://127.0.0.1:18081'
    const canvas=document.createElement('canvas')
    canvas.width=canvas.height=640
    const ctx=canvas.getContext('2d')
-   for(let ms=0;ms<=4000;ms+=500){
-    const centers=ms<1000?[320]:ms<4000?[320,400]:[360,280]
+   for(const {seq,ms,centers} of input){
     const boxes=centers.map(x=>({x:x-40,y:180,w:80,h:160,score:.9}))
-    const {alerts,points}=tracker.observe({seq:ms/500+1,ms,width:640,height:640,boxes})
+    const {alerts,points}=tracker.observe({seq,ms,width:640,height:640,boxes})
     for(const a of alerts){
      ctx.clearRect(0,0,640,640)
      ctx.fillStyle='white'
      for(const b of boxes)ctx.fillRect(b.x,b.y,b.w,b.h)
-     frames.push({request_id:uuid(),observation:observation(uuid(),points,{...a,session_id}),
+     frames.push({request_id:uuid(),people:points.length,observation:observation(uuid(),points,{...a,session_id}),
       jpeg:canvas.toDataURL('image/jpeg').split(',')[1]})
     }
    }
    return frames
-  })
-  assert.equal(captures.length,2)
-  for(const {request_id,observation,jpeg} of captures){
+  },frames)
+  const upload=async(device_id,{request_id,observation,jpeg,people})=>{
    const res=await client.post(base+'/upload',{headers:{'X-Device-Key':process.env.DEVICE_KEY},multipart:{
-    device_id:'TIE-CI',request_id,observation,captured_ms:String(Date.now()),person_count:'2',capture_source:'detector',
-    image:{name:'pair.jpg',mimeType:'image/jpeg',buffer:Buffer.from(jpeg,'base64')}}})
+    device_id,request_id,observation,captured_ms:String(Date.now()),person_count:String(people),capture_source:'detector',
+    image:{name:'track.jpg',mimeType:'image/jpeg',buffer:Buffer.from(jpeg,'base64')}}})
    assert.equal(res.status(),200)
   }
+  const captures=await replay(Array.from({length:9},(_,i)=>({
+   seq:i+1,ms:i*500,centers:i<2?[320]:i<8?[320,400]:[360,280]
+  })))
+  assert.equal(captures.length,2)
+  for(const frame of captures)await upload('TIE-CI',frame)
   const saved=(await (await client.get(base+'/api/events?device_id=TIE-CI')).json()).events.reverse()
   assert.deepEqual(saved.map(({Rule:{observation:{track,points}}})=>
    [track.track_id,track.samples.at(-1).ms,track.point_index,points[track.point_index].x]),
    [[1,3000,0,.5],[2,4000,0,.5625]])
   console.log('Equal-cost pair, reversed detection order and persisted foot points PASS')
+  // No long intervals in this deterministic pair.
+  await page.goto(base+'/app')
+  await page.locator('[data-history="'+saved[0].ID+'"]').click()
+  await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
+  assert.equal(await page.locator('.he-gap,.he-track button').count(),0)
+  // Start away from zero. Check the exact limit and one or two long intervals.
+  for(const [count,end] of [[1,3900],[2,4301]]){
+   const frames=await replay([900,2000,3101,end].map((ms,i)=>({seq:i+11,ms,centers:[240+i*10]})))
+   assert.equal(frames.length,1)
+   await upload('GAP-CI',frames[0])
+   const latest=async()=> (await (await client.get(base+'/api/events?device_id=GAP-CI')).json()).events[0]
+   const row=await latest()
+   assert.deepEqual(row.Rule.observation.track,JSON.parse(frames[0].observation).track)
+   await page.goto(base+'/app')
+   const button=page.locator('[data-history="'+row.ID+'"]')
+   await page.locator('[data-event="'+row.ID+'"]').getByText('长间隔 '+count+' 处').waitFor()
+   await button.click()
+   await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
+   assert.match(await page.locator('.he-gap').innerText(),/超过 1100 ms/)
+   const jump=page.locator('.he-track button')
+   assert.match(await jump.innerText(),/#12 → #13/)
+   await jump.click()
+   assert.equal(await slider.inputValue(),'2')
+   assert.equal(await slider.evaluate(e=>e===document.activeElement),true)
+   assert.match(await slider.getAttribute('aria-valuetext'),/帧 #13 · \+2201 ms.*\n长间隔 1\/\d · 与前帧 #12 相隔 1101 ms/)
+   assert.equal(await page.locator('.he-track circle').count(),4)
+   assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))
+   await jump.click()
+   if(count===2){
+    assert.match(await slider.getAttribute('aria-valuetext'),/长间隔 2\/2 · 与前帧 #13 相隔 1200 ms/)
+    await jump.click()
+    await slider.press('ArrowLeft')
+   }
+   assert.equal(await slider.inputValue(),'1')
+   assert.doesNotMatch(await slider.getAttribute('aria-valuetext'),/长间隔/)
+   await slider.press('Home')
+   assert.match(await slider.getAttribute('aria-valuetext'),/帧 #11 · \+0 ms/)
+   assert.deepEqual((await latest()).Rule,row.Rule)
+  }
+  console.log('Long sampling intervals, jump, keyboard review and original evidence PASS')
   assert.deepEqual(errors,[])
   console.log('Independent offline dwell, simultaneous alerts, session isolation and timeline PASS',
     tracks.map(t=>[t.samples.length,t.samples.at(-1).ms-t.samples[0].ms]))

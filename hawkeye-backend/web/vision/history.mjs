@@ -1,4 +1,5 @@
-import {riskLabel,ruleSummary} from './incident.mjs'
+import {riskLabel,ruleSummary,sampleGaps} from './incident.mjs'
+import {predictionLimitMs} from './tracking.mjs'
 // Authenticated workbench and admin dashboard share a single, offline UI.
 const el = tag => document.createElement(tag)
 const style=el('style')
@@ -17,7 +18,8 @@ style.textContent=`
 #he-log .he-track{margin:10px 0}
 #he-log .he-track svg{display:block;width:100%;height:auto;max-height:260px;stroke:none;background:#0b1a24;border:1px solid #456373;border-radius:6px}
 #he-log .he-track input{display:block;width:100%;height:30px;margin:2px 0;padding:0;accent-color:var(--accent,#73e6c7)}
-#he-log .he-track output{display:block;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink,#eaf2f5)}
+#he-log .he-track output{display:block;white-space:pre-line;text-wrap:balance;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink,#eaf2f5)}
+#he-log .he-gap{margin:8px 0;padding:8px 12px;border-left:3px solid currentColor;background:var(--sand,#332b22);color:var(--warm,#ffe2ae);border-radius:4px;font-size:13px}
 #he-log .he-review .he-note{color:var(--text-sub,#acc1cc)}
 #he-log .he-review a{display:inline-block;text-decoration:none}
 #he-log .he-review p{margin:6px 0;color:var(--text-sub,#d4e0ea)}
@@ -27,6 +29,7 @@ style.textContent=`
 #he-log ol{padding:0;list-style:none}
 #he-log li{border-left:2px solid #72d1bf;padding:4px 14px;margin:12px 0;overflow-wrap:anywhere}
 #he-log li.failed{border-color:#ffae83}
+@media(max-width:365px){#he-log{padding:14px}#he-log .he-review{padding:10px}}
 @media(max-width:760px){#overview{grid-template-columns:minmax(0,1fr);gap:10px}}
 `
 document.head.append(style)
@@ -75,6 +78,11 @@ function trackDiagram(track,rules){
  range.max=samples.length-1
  range.value=range.max
  range.setAttribute('aria-label','查看轨迹采样帧')
+ const gaps=sampleGaps(samples)
+ const jump=text('button','','he-link')
+ if(gaps.length){
+  block.append(text('div','相邻采样间隔超过 '+predictionLimitMs+' ms，期间没有轨迹记录。请对照前后两帧和抓拍原图，核实目标是否发生切换。','he-gap'))
+ }
  function show(){
   const i=range.valueAsNumber,s=samples[i],[l,t,r,b]=s.box
   box.setAttribute('x',l*640)
@@ -83,11 +91,27 @@ function trackDiagram(track,rules){
   box.setAttribute('height',(b-t)*h)
   dots.forEach((dot,j)=>dot.setAttribute('fill',j>i?'none':j===i?'#ffd281':'#73e6c7'))
   value.textContent='帧 #'+s.seq+' · +'+(s.ms-samples[0].ms)+' ms · 检测分数 '+(s.score*100).toFixed(1)+'%'
+  if(i>0){
+   const gap=gaps.indexOf(i)
+   value.textContent+='\n'+(gap<0?'':'长间隔 '+(gap+1)+'/'+gaps.length+' · ')+'与前帧 #'+samples[i-1].seq+' 相隔 '+(s.ms-samples[i-1].ms)+' ms'
+  }
+  if(gaps.length){
+   const next=gaps.find(index=>index>i)??gaps[0]
+   jump.textContent=next===i?'对照前帧 #'+samples[i-1].seq:
+    '跳到长间隔 '+(gaps.indexOf(next)+1)+'/'+gaps.length+' · #'+samples[next-1].seq+' → #'+samples[next].seq
+   jump.onclick=()=>{
+    range.value=next===i?i-1:next
+    show()
+    range.focus()
+   }
+  }
   range.setAttribute('aria-valuetext',value.textContent)
  }
  range.oninput=show
  show()
- block.append(plot,range,value,text('small','拖动查看各帧。绿色框为目标位置，黄点为当前脚点。','he-note'))
+ block.append(plot,range,value)
+ if(gaps.length)block.append(jump)
+ block.append(text('small','拖动或按左右键逐帧查看。绿色框为目标位置，黄点为当前脚点。','he-note'))
  return block
 }
 

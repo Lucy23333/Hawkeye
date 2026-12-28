@@ -194,7 +194,17 @@ test('server heartbeat remains authoritative when the desk clock is ahead',async
   }
 })
 
-import {footPoint,observation,ruleSummary} from '../web/vision/incident.mjs'
+import {footPoint,observation,ruleSummary,sampleGaps} from '../web/vision/incident.mjs'
+
+test('review flags elapsed time beyond prediction, independent of frame numbering',()=>{
+ const samples=Object.freeze([0,1100,2201,5201,5202].map((ms,i)=>Object.freeze({ms,seq:10+i*4})))
+ const summary=samples=>ruleSummary({observation:{track:{track_id:8,samples}}})
+ assert.deepEqual(sampleGaps(samples.slice(0,2)),[])
+ assert.doesNotMatch(summary(samples.slice(0,2)),/长间隔/)
+ assert.deepEqual(sampleGaps(samples),[2,3])
+ assert.equal(summary(samples),'目标 #8 · 采样跨度 5.202 秒 · 长间隔 2 处')
+ assert.equal(summary(samples.slice(1,3)),'目标 #8 · 采样跨度 1.101 秒 · 长间隔 1 处')
+})
 test('browser evidence removes detector padding and never invents a prior track',()=>{
  const pt=footPoint({x:280,y:200,w:80,h:120},0,80)
  assert.deepEqual(pt,{x:.5,y:.5})
