@@ -146,6 +146,43 @@ const base='http://127.0.0.1:18081'
   await page.locator('.he-track line').first().waitFor({state:'attached'})
   assert.ok(await page.locator('#he-log').evaluate(e=>e.scrollWidth<=e.clientWidth))
   console.log('Offline crossing, wrong way, dwell, crowd and review overlay PASS')
+  // At the second alert the detector returns the shared box first. Replay
+  // that tie through the served tracker and check both persisted point indices.
+  const captures=await page.evaluate(async()=>{
+   const {Tracker}=await import('/vision/tracking.mjs')
+   const {observation}=await import('/vision/incident.mjs')
+   const tracker=new Tracker({strict:true,dwellMs:3000})
+   const uuid=()=>crypto.randomUUID().replaceAll('-','')
+   const session_id=uuid(),frames=[]
+   const canvas=document.createElement('canvas')
+   canvas.width=canvas.height=640
+   const ctx=canvas.getContext('2d')
+   for(let ms=0;ms<=4000;ms+=500){
+    const centers=ms<1000?[320]:ms<4000?[320,400]:[360,280]
+    const boxes=centers.map(x=>({x:x-40,y:180,w:80,h:160,score:.9}))
+    const {alerts,points}=tracker.observe({seq:ms/500+1,ms,width:640,height:640,boxes})
+    for(const a of alerts){
+     ctx.clearRect(0,0,640,640)
+     ctx.fillStyle='white'
+     for(const b of boxes)ctx.fillRect(b.x,b.y,b.w,b.h)
+     frames.push({request_id:uuid(),observation:observation(uuid(),points,{...a,session_id}),
+      jpeg:canvas.toDataURL('image/jpeg').split(',')[1]})
+    }
+   }
+   return frames
+  })
+  assert.equal(captures.length,2)
+  for(const {request_id,observation,jpeg} of captures){
+   const res=await client.post(base+'/upload',{headers:{'X-Device-Key':process.env.DEVICE_KEY},multipart:{
+    device_id:'TIE-CI',request_id,observation,captured_ms:String(Date.now()),person_count:'2',capture_source:'detector',
+    image:{name:'pair.jpg',mimeType:'image/jpeg',buffer:Buffer.from(jpeg,'base64')}}})
+   assert.equal(res.status(),200)
+  }
+  const saved=(await (await client.get(base+'/api/events?device_id=TIE-CI')).json()).events.reverse()
+  assert.deepEqual(saved.map(({Rule:{observation:{track,points}}})=>
+   [track.track_id,track.samples.at(-1).ms,track.point_index,points[track.point_index].x]),
+   [[1,3000,0,.5],[2,4000,0,.5625]])
+  console.log('Equal-cost pair, reversed detection order and persisted foot points PASS')
   assert.deepEqual(errors,[])
   console.log('Independent offline dwell, simultaneous alerts, session isolation and timeline PASS',
     tracks.map(t=>[t.samples.length,t.samples.at(-1).ms-t.samples[0].ms]))

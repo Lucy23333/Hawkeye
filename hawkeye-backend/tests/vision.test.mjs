@@ -457,3 +457,24 @@ test('slow sampling discards old positions before a later crossing',()=>{
   const {events}=sample(t,80000,person(340))
   assert.equal(events[0].track.samples[0].ms,70000)
 })
+
+test('equal-cost assignments use the exclusive box first and preserve point indices',()=>{
+  for(const direction of [-1,1])for(const reverse of [false,true]){
+    const tracker=new Tracker({strict:true,dwellMs:3000})
+    const box=x=>({x:x-40,y:180,w:80,h:160,score:.9})
+    for(let ms=0;ms<4000;ms+=500){
+      const boxes=[box(320)]
+      if(ms>=1000)boxes.push(box(320+80*direction))
+      sample(tracker,ms,...boxes)
+    }
+    // One detection is equally close to both predictions. The other is
+    // reachable only by the first track. Both assignments cost 40 pixels.
+    const pair=[box(320-40*direction),box(320+40*direction)]
+    const {alerts,visible,lost,points}=sample(tracker,4000,...(reverse?pair.reverse():pair))
+    assert.deepEqual(lost,[])
+    assert.deepEqual(visible.map(v=>v.id),reverse?[2,1]:[1,2])
+    assert.deepEqual(alerts.map(a=>a.track_id),[2])
+    assert.equal(alerts[0].point_index,reverse?0:1)
+    assert.equal(points[alerts[0].point_index].x,(320+40*direction)/640)
+  }
+})

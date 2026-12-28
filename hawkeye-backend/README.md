@@ -18,12 +18,13 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
-在后端目录运行。三个对照实验只需要 Node.js 22 或更高版本。隔离联调脚本使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
+在后端目录运行。下列对照实验只需要 Node.js 22 或更高版本。隔离联调脚本使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
 
 ```sh
 node tests/comparison.mjs
 node tests/gaps.mjs
 node tests/weak-association.mjs
+node tests/crossing.mjs
 bash tests/mac-acceptance.sh
 ```
 
@@ -66,6 +67,21 @@ bash tests/mac-acceptance.sh
 - weak-moving 中，低分框让移动目标沿用编号，避免重复报警。false-link 的观测完全一致，但两次到访被连到一起，漏掉了第二次报警。
 - single 避免了 competing 的错误接续，却在 competing-left 中丢失原编号。gate 拦住了 false-jump 的位置突跳，也挡住了 fast-moving 的快速移动。总数相同的方案会在不同场景出错。
 - 低分框不独立建轨、计人、累计停留或触发报警。满 1.5 秒未匹配高分框后，持续的低分框也无法保留编号。上述刻意配对的模拟样本不能用于估计真实准确率，或与整区实验合并统计。
+
+**双人交叉与采样抖动。** `tests/crossing.mjs` 使用 15 种双人场景，每种按 2、5、10 Hz 分别做等间隔和抖动回放。共 90 段，每段 10 秒。抖动按固定循环将中间采样时刻前后移动标称间隔的 10% 或 20%。空帧和没有新画面分开模拟。每段再倒序和交替排列检测框，消除首次分配编号的差异后，逐帧对照目标归属及报警。重复排列不增加样本数。
+
+每人从标注入场满 3 秒到离场为应报区间，按报警末帧脚点归属匹配首报。每次同一人的可见编号发生变化记一次切换，含遮挡后重建。逐帧核对报警所附证据，另统计整段证据都来自该人的匹配数。混合证据与其他错误可能重叠。
+
+| 逐人方案 | 匹配 / 应报 | 其中证据全属同一人 | 重复 | 区间外 | 漏报 | 编号切换 |
+|---|---:|---:|---:|---:|---:|---:|
+| 当前，等间隔 | 84 / 90 | 81 | 3 | 3 | 6 | 27 |
+| 当前，采样抖动 | 82 / 90 | 79 | 3 | 3 | 8 | 26 |
+| 当前，合计 | 166 / 180 | 160 | 6 | 6 | 14 | 53 |
+| 仅实验，双人间断后重新计时 | 160 / 180 | 160 | 6 | 0 | 20 | 53 |
+
+- step-left 和 step-right 检查两个候选匹配代价相等的情形。优先处理可选轨迹更少的框。三种排列在全部 90 段得到相同结果。隔离联调还从 Chrome 上传两次抓拍，读回轨迹末帧时间和脚点索引。
+- unsampled-pass 中，采样跳过两人交换位置的全过程，12 条报警证据混入另一人的框，其中 6 条末帧仍落在应报区间。实验组在上一帧可见两人且间隔超过 1.1 秒时中断未完成的计时，消除了这批混合证据，也漏掉了 unsampled-short 的 12 次短时到访。此策略未启用。
+- turn 模拟两人被遮挡后各自折返，容易与穿行混淆。轨迹编号只能辅助复核。以上为合成检测框和模拟时钟，不能推断实际识别准确率或处理帧率。
 
 **隔离联调。** 保持回环端口 18081、18443 空闲。脚本在独立临时目录启动仅监听 Unix 套接字的数据库，使用随机凭据、自签名证书和合成帧，结束时停止测试进程并清理临时目录。以下步骤需要数分钟。
 

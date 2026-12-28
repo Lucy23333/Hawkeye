@@ -5,6 +5,7 @@ src="$PWD"
 node tests/comparison.mjs
 node tests/gaps.mjs
 node tests/weak-association.mjs
+node tests/crossing.mjs
 work=$(mktemp -d)
 db=""
 server=""

@@ -32,11 +32,21 @@ function cost(track,box,ms){
 
 function associate(tracks,candidates,ms){
   const edges=[]
-  for(const t of tracks)for(const c of candidates){
-    const distance=cost(t,c.box,ms)
-    if(distance<=1)edges.push({t,c,distance})
+  for(const c of candidates){
+    const start=edges.length
+    for(const t of tracks){
+      const distance=cost(t,c.box,ms)
+      if(distance<=1)edges.push({t,c,distance})
+    }
+    c.options=edges.length-start
   }
-  for(const {t,c,distance} of edges.sort((a,b)=>a.distance-b.distance)){
+  // At equal cost, take the box with fewer possible tracks first. Otherwise
+  // a shared box can be rejected before an exclusive match disambiguates it.
+  // Sort edges only: the detector order defines the uploaded point indices.
+  edges.sort((a,b)=>a.distance-b.distance||a.c.options-b.c.options||
+    b.c.score-a.c.score||a.c.box[0]-b.c.box[0]||a.c.box[1]-b.c.box[1]||
+    a.c.box[2]-b.c.box[2]||a.c.box[3]-b.c.box[3])
+  for(const {t,c,distance} of edges){
     if(t.match||c.track||c.ambiguous)continue
     // Two nearly identical predictions and a single merged detection do
     // not establish who is visible. Keep both predictions for reacquisition.
