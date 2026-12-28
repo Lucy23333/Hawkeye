@@ -18,11 +18,12 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
-在后端目录运行。前两条只需要 Node.js 22 或更高版本。第三条使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
+在后端目录运行。三个对照实验只需要 Node.js 22 或更高版本。隔离联调脚本使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
 
 ```sh
 node tests/comparison.mjs
 node tests/gaps.mjs
+node tests/weak-association.mjs
 bash tests/mac-acceptance.sh
 ```
 
@@ -50,6 +51,21 @@ bash tests/mac-acceptance.sh
 - bridge 要求空帧前后各有至少 3 次邻近的单人命中。两侧有效框间隔不超过 1.1 秒，跨越空帧的时间不计入停留。它能补回 one-miss，也会误把同一位置两次短停 brief-swap 算成一次长停。
 - exit 在右半区实验中要求单个脚点连续越过中线，随后在区外至少 32 像素处持续 1.5 秒。能识别 visible-return，但原目标被挡住时，路人越界 false-crossing 会造成重复告警。
 - hidden-return 和 occlusion 的检测框完全相同。提前允许再次报警能找回前者，也会在后者重复报警。持续误检 false-box 同样无法仅靠时间区分。保留原规则，后续需用独立观测验证改进。
+
+**低分框与逐人跟踪。** `tests/weak-association.mjs` 构造 20 个场景，各按 2、5、10 Hz 生成 10 秒的模拟检测输出。共 60 段、60 个应报区间。通过网页实际使用的人员框解码器和 Tracker 回放。选用右半区、严格模式和 3 秒停留。每次只有一个标注目标，另有干扰框。程序逐段检查报警、编号和轨迹移除时刻。一次到访内换编号记为切换，两次到访沿用同一编号记为误连。各方案的区间外误报均为 0。
+
+| 输入方案 | 匹配 | 重复 | 漏报 | 编号切换 | 误连 |
+|---|---:|---:|---:|---:|---:|
+| strong 只传入高分框 | 57 | 18 | 3 | 18 | 3 |
+| current 现有逐人模式 | 54 | 18 | 6 | 18 | 6 |
+| single 多框时只传入高分框 | 54 | 18 | 6 | 18 | 6 |
+| gate 另要求单框连续且限制速度 | 54 | 18 | 6 | 18 | 6 |
+
+低分范围是 `[0.2, 0.5)`。gate 要求从高分框开始，间隔不超过 600 毫秒，距最后高分框不足 1.5 秒，脚点速度每秒不超过前一框宽的 2.5 倍。所有筛选仅用于实验。另运行 `node --test tests/model-browser.mjs`，在 Chrome 中用模拟模型输出验证网页 Worker 分数边界、32 个低分候选上限及编号接续。该文件也保留了真实模型的纯色图加载测试。
+
+- weak-moving 中，低分框让移动目标沿用编号，避免重复报警。false-link 的观测完全一致，但两次到访被连到一起，漏掉了第二次报警。
+- single 避免了 competing 的错误接续，却在 competing-left 中丢失原编号。gate 拦住了 false-jump 的位置突跳，也挡住了 fast-moving 的快速移动。总数相同的方案会在不同场景出错。
+- 低分框不独立建轨、计人、累计停留或触发报警。满 1.5 秒未匹配高分框后，持续的低分框也无法保留编号。上述刻意配对的模拟样本不能用于估计真实准确率，或与整区实验合并统计。
 
 **隔离联调。** 保持回环端口 18081、18443 空闲。脚本在独立临时目录启动仅监听 Unix 套接字的数据库，使用随机凭据、自签名证书和合成帧，结束时停止测试进程并清理临时目录。以下步骤需要数分钟。
 

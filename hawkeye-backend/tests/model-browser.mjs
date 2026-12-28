@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
 import {runChrome} from './chrome.mjs'
@@ -46,4 +47,59 @@ test('Chrome runs the bundled ONNX worker twice on blank frames',async()=>{
   if(![0,2,5,10].includes(hz))throw Error('expected 2, 5 or 10 Hz')
   const result=await runChrome('<body data-rate="'+hz+'"></body>',modules,exercise)
   if(hz)console.log('Blank model benchmark',result)
+})
+
+// Replace only the model runtime on a disposable origin. Exercise the actual
+// worker message boundary, score partition, weak cap and track association.
+test('Chrome passes weak boxes to existing tracks without counting them',async()=>{
+  const modules=new Map()
+  for(const file of ['worker.mjs','inference.mjs','detection.mjs','tracking.mjs']){
+    modules.set('/vision/'+file,await readFile(new URL('../web/vision/'+file,import.meta.url)))
+  }
+  modules.set('/vision/ort.wasm.min.mjs',`
+    export const env={wasm:{}}
+    export class Tensor {}
+    const frames=[
+      [[100,.1999],[200,.2],[300,.4999],[400,.5]],
+      Array.from({length:34},(_,i)=>[20+i*18,.4-i*.001]),
+      [[400,.9]],[[450,.35]],[[500,.9]]
+    ]
+    export const InferenceSession={create:async()=>({
+      inputNames:['pixels'],outputNames:['people'],
+      run(){
+        const rows=frames.shift(),n=rows.length,data=new Float32Array(84*n)
+        rows.forEach(([x,score],i)=>{
+          data[i]=x
+          data[n+i]=270
+          data[2*n+i]=n===34?12:48
+          data[3*n+i]=180
+          data[4*n+i]=score
+        })
+        return {people:{data,dims:[1,84,n]}}
+      }
+    })}
+  `)
+  const result=await runChrome('<body></body>',modules,async()=>{
+    const {LocalDetector}=await import('/vision/inference.mjs')
+    const {Tracker}=await import('/vision/tracking.mjs')
+    const detector=new LocalDetector()
+    const next=()=>detector.detect(new ArrayBuffer(640*640*4))
+    const centers=boxes=>boxes.map(b=>b.x+b.w/2)
+    try{
+      await detector.start()
+      const edges=await next(),many=await next()
+      const tracker=new Tracker()
+      const history=[]
+      for(let i=0;i<3;i++){
+        const {boxes,weak}=await next()
+        const result=tracker.observe({seq:i+1,ms:500*i,width:640,height:640,boxes:[...boxes,...weak]})
+        history.push([result.visible.map(v=>v.id),result.points.length,result.alerts.length])
+      }
+      return [centers(edges.boxes),centers(edges.weak),centers(many.weak),history]
+    }finally{detector.close()}
+  })
+  assert.deepEqual(JSON.parse(result),[
+    [400],[300,200],Array.from({length:32},(_,i)=>20+i*18),
+    [[[1],1,0],[[],0,0],[[1],1,0]]
+  ])
 })
