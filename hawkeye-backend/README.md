@@ -18,6 +18,8 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
+完整演示运行 `bash tests/mac-acceptance.sh --demo`。它依次执行快速回归、四批对照脚本、独立五帧回放和完整隔离联调。下方分项命令可单独使用。演示顺序、逐项核对方法和待实测范围见[内部验收清单](../docs/internal-acceptance.md)。
+
 在后端目录运行。下列对照实验只需要 Node.js 22 或更高版本。隔离联调脚本使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
 
 ```sh

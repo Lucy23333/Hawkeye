@@ -4,6 +4,8 @@ Hawkeye 是一个支持本地人员检测的监控与预警项目。浏览器或
 
 [操作指南](docs/operations.md) · [后端开发](hawkeye-backend/README.md) · [Windows 客户端](Hawkeye.Client/README.md) · [Linux 部署](docs/linux-deployment.md)
 
+在 Mac 上可以使用已有的 Chrome 和 MySQL 工具运行[六段模拟演示与内部验收](docs/internal-acceptance.md)。演示使用临时空库，结束后自动清理。
+
 ## 不接摄像头也能试用
 
 准备 Docker、支持 `docker compose up --wait` 的 Compose 插件和 POSIX shell。在仓库根目录执行以下命令。首次运行需要下载基础镜像。

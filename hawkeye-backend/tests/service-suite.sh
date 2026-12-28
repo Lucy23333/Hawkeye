@@ -56,7 +56,9 @@ kill -0 "$server"
 node "$src/tests/browser-queue.cjs"
 python3 -B "$src/tests/access.py"
 node "$src/tests/incidents.cjs"
+if [[ ${demo:-0} == 1 ]]; then echo '[4/6] 逐人停留、越线方向、长间隔与客户端断连'; fi
 node "$src/tests/tracking.cjs"
 node "$src/tests/optional-client.cjs"
+if [[ ${demo:-0} == 1 ]]; then echo '[5/6] 虚构对象授权、拒判与合成片段复核'; fi
 node "$src/tests/verification.cjs"
 node "$src/tests/clips.cjs"

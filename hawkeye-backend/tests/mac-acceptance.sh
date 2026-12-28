@@ -3,6 +3,13 @@
 set -euo pipefail
 umask 077
 test "$(uname -s)" = Darwin
+demo=0
+if [[ $# == 1 && $1 == --demo ]]; then
+  demo=1
+elif [[ $# != 0 ]]; then
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo]' >&2
+  exit 2
+fi
 src="$(pwd -P)"
 test -f "$src/tests/service-suite.sh"
 base=${MYSQL_HOME_TEST:-/opt/homebrew/opt/mysql@8.4}
@@ -21,10 +28,22 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "Acceptance command failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 trap 'exit 130' INT TERM
-unset AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL
+unset AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL HAWKEYE_BENCH_FPS
+unset HAWKEYE_DSN HAWKEYE_MOBILE_ADDR HAWKEYE_MOBILE_CERT HAWKEYE_MOBILE_KEY
 unset HAWKEYE_MAC_FIXTURE PYTHONOPTIMIZE HAWKEYE_CAPTURE_MODE HAWKEYE_DISABLE_SHARED_KEY HAWKEYE_VERIFY_SIM HAWKEYE_CLIP_SIM TEST_SCREENSHOT
 export TMPDIR="$work" GOTMPDIR="$work" GOCACHE="$work/go" GOPROXY=off NO_PROXY=127.0.0.1,localhost
 export UPLOAD_RETENTION_DAYS=30
+export HAWKEYE_ADDR=127.0.0.1:18081 HAWKEYE_AI_MODE=off HAWKEYE_ARMED_HOURS=always DING_WEBHOOK=""
+if ((demo)); then
+  echo 'Mac 模拟验收 · 预检与固定样本对照'
+  node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
+  go test -mod=vendor -count=1 ./...
+  go vet -mod=vendor ./...
+  node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
+  for batch in comparison gaps weak-association crossing; do
+    node "tests/$batch.mjs"
+  done
+fi
 go build -mod=vendor -o "$work/hawkeye" ./cmd/server
 go build -mod=vendor -o "$work/relay" ./cmd/relay
 go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
@@ -41,6 +60,21 @@ export ADMIN_USER=testadmin
 ADMIN_PASS=$(openssl rand -hex 24)
 DEVICE_KEY=$(openssl rand -hex 24)
 export ADMIN_PASS DEVICE_KEY
+if ((demo)); then
+  echo '[1/6] 五帧合成回放与人工复核'
+  mysql_local -e 'CREATE DATABASE hk_test_demo'
+  export HAWKEYE_DSN="root@unix($work/sql.sock)/hk_test_demo?parseTime=true&loc=UTC"
+  mkdir demo
+  cd demo
+  ../hawkeye >server.log 2>&1 &
+  server=$!
+  curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+  kill -0 "$server"
+  node "$src/tests/demo-replay.cjs"
+  kill "$server"; wait "$server"; server=""
+  cd "$work"
+  echo '[2/6] 数据库竞态、断网补传与回执核对'
+fi
 export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
 (cd "$src"; HAWKEYE_TEST_DSN="root@unix($work/sql.sock)/hk_test_delivery?parseTime=true&loc=UTC" \
   go test -mod=vendor -race -count=1 ./...)
@@ -49,6 +83,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -ke
 SPKI=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)
 export SPKI
 restore_check() {
+  if ((demo)); then echo '[3/6] 备份恢复、强制重启与任务核对'; fi
   # Quiescent snapshot, restored into a separate database and working directory.
   mkdir restored
   "$base/bin/mysqldump" --no-defaults -uroot --socket="$work/sql.sock" --single-transaction --hex-blob \
@@ -85,6 +120,7 @@ sample_resources >resources &
 monitor=$!
 export HAWKEYE_MAC_FIXTURE=1 HAWKEYE_TEST_DISCONNECT=1
 . "$src/tests/service-suite.sh"
+if ((demo)); then echo '[6/6] 关闭云分析后的现场预警与时延'; fi
 node "$src/tests/latency.cjs"
 test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
 test "$(query 'SELECT COUNT(*) FROM event_history h LEFT JOIN events e ON h.event_id=e.id WHERE e.id IS NULL')" = 0
@@ -93,3 +129,4 @@ echo "Final event count $(query 'SELECT COUNT(*) FROM events'), orphan history a
 kill "$monitor"; wait "$monitor" || true; monitor=""
 awk '{if (!n++) start=$1; if ($3>rss) rss=$3; if ($4>cpu) cpu=$4; if(n%15==1) print "t(s), RSS(KiB), CPU(%)", $1,$3,$4}
      END {if(!n) exit 1; print "Server samples, span(s), peak RSS(KiB), peak CPU(%)", n,$1-start,rss,cpu}' resources
+if ((demo)); then echo 'Mac 模拟验收 PASS · Windows 实机、真实采集和连续 24 小时运行待验'; fi
