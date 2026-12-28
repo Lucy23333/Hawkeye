@@ -3,6 +3,7 @@
 set -euo pipefail
 src="$PWD"
 node tests/comparison.mjs
+node tests/gaps.mjs
 work=$(mktemp -d)
 db=""
 server=""

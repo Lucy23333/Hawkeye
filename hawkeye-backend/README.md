@@ -18,10 +18,11 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
-在后端目录运行。第一条只需要 Node.js 22 或更高版本。第二条使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
+在后端目录运行。前两条只需要 Node.js 22 或更高版本。第三条使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
 
 ```sh
 node tests/comparison.mjs
+node tests/gaps.mjs
 bash tests/mac-acceptance.sh
 ```
 
@@ -35,6 +36,20 @@ bash tests/mac-acceptance.sh
 | D | 同样的确认和停留条件，调用实际 Presence 逻辑，连续空场满 5 秒后才允许再次触发 |
 
 每个应报区间只匹配第一次预警，其余区间内预警计为重复。区间外的预警单列。精确率分母为全部预警，召回率分母为应报区间数，分子均为匹配数，零分母输出 null。waitMs 是模拟时钟下匹配首报的中位数和第 95 百分位数。另有 10 段双人接续停留样本，独立核对每人触发时刻和编号变化。最后用模拟时钟推进 24 小时，只检查 Presence 触发与复位。
+
+**短时漏检与快速重入。** `tests/gaps.mjs` 另取 16 个合成场景，各按 2、5、10 Hz 回放。共 48 段、39 个应报区间。样本特意包含容易混淆的情形，不能与上面的测试批合并计算或用于估计真实准确率。程序核对每次触发时刻、失败样本与总数。候选方案只存在于测试目录。
+
+| 方案 | 匹配 | 重复 | 区间外 | 漏报 |
+|---|---:|---:|---:|---:|
+| D 沿用 5 秒复位 | 30 | 0 | 3 | 9 |
+| fast 区内连续无人 1.5 秒即复位 | 36 | 12 | 3 | 3 |
+| bridge 允许一次漏检 | 33 | 0 | 6 | 6 |
+| exit 观察到越界后提前复位 | 33 | 3 | 3 | 6 |
+| both 同时使用 bridge 和 exit | 36 | 3 | 6 | 3 |
+
+- bridge 要求空帧前后各有至少 3 次邻近的单人命中。两侧有效框间隔不超过 1.1 秒，跨越空帧的时间不计入停留。它能补回 one-miss，也会误把同一位置两次短停 brief-swap 算成一次长停。
+- exit 在右半区实验中要求单个脚点连续越过中线，随后在区外至少 32 像素处持续 1.5 秒。能识别 visible-return，但原目标被挡住时，路人越界 false-crossing 会造成重复告警。
+- hidden-return 和 occlusion 的检测框完全相同。提前允许再次报警能找回前者，也会在后者重复报警。持续误检 false-box 同样无法仅靠时间区分。保留原规则，后续需用独立观测验证改进。
 
 **隔离联调。** 保持回环端口 18081、18443 空闲。脚本在独立临时目录启动仅监听 Unix 套接字的数据库，使用随机凭据、自签名证书和合成帧，结束时停止测试进程并清理临时目录。以下步骤需要数分钟。
 

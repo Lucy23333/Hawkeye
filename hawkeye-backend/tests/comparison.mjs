@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {Presence,inZone} from '../web/vision/detection.mjs'
+import {score,ratio,summarize} from './metrics.mjs'
 import {Tracker} from '../web/vision/tracking.mjs'
 
 const step=500, dwell=3000, zone={left:.5,top:0,right:1,bottom:1}
@@ -48,24 +49,8 @@ function replay({frames}){
   return alarms
 }
 
-function score(windows,alarms){
-  const seen=new Set(),wait=[]
-  let duplicates=0,outside=0
-  for(const t of alarms){
-    const index=windows.findIndex(([lo,hi])=>lo<=t&&t<=hi)
-    if(index<0)outside++
-    else if(seen.has(index))duplicates++
-    else{
-      seen.add(index)
-      wait.push((t-windows[index][0])*step)
-    }
-  }
-  return {expected:windows.length,match:seen.size,duplicates,outside,miss:windows.length-seen.size,wait}
-}
-const ratio=(n,d)=>d?Number((n/d).toFixed(4)):null
 assert.equal(ratio(0,0),null)
-assert.deepEqual(score([[1,2],[4,6]],[0,1,2,7]),{expected:2,match:1,duplicates:1,outside:2,miss:1,wait:[0]})
-const quantile=(a,p)=>a.length?[...a].sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]:null
+assert.deepEqual(score([[1,2],[4,6]],[0,1,2,7],step),{expected:2,match:1,duplicates:1,outside:2,miss:1,wait:[0]})
 
 for(const batch of ['dev','eval']){
   const cases=scenarioNames.flatMap(scene=>Array.from({length:10},(_,i)=>fixture(batch,scene,i+1)))
@@ -81,23 +66,20 @@ for(const batch of ['dev','eval']){
     :{A:[30,260,145,0],B:[30,260,45,0],C:[30,80,0,0],D:[28,0,0,2]}
   const runs=cases.map(c=>({...c,alarms:replay(c)}))
   for(const mode of 'ABCD'){
-    const stats=runs.map(c=>score(c.windows,c.alarms[mode]))
-    const sum=k=>stats.reduce((n,s)=>n+s[k],0)
-    const total=runs.reduce((n,c)=>n+c.alarms[mode].length,0)
-    const wait=stats.flatMap(s=>s.wait)
-    assert.deepEqual(['match','duplicates','outside','miss'].map(sum),expected[mode])
-    assert.equal(sum('expected'),30)
-    assert.equal(sum('match')+sum('duplicates')+sum('outside'),total)
-    assert.equal(sum('match')+sum('miss'),sum('expected'))
-    console.log(mode,JSON.stringify({expected:sum('expected'),total,match:sum('match'),duplicates:sum('duplicates'),
-      outside:sum('outside'),miss:sum('miss'),precision:ratio(sum('match'),total),recall:ratio(sum('match'),sum('expected')),
-      waitMs:[quantile(wait,.5),quantile(wait,.95)]}))
+    const stats=runs.map(c=>score(c.windows,c.alarms[mode],step))
+    const summary=summarize(stats)
+    const {match,duplicates,outside,miss}=summary
+    assert.deepEqual([match,duplicates,outside,miss],expected[mode])
+    assert.equal(summary.expected,30)
+    assert.equal(summary.total,runs.reduce((n,c)=>n+c.alarms[mode].length,0))
+    assert.equal(match+miss,summary.expected)
+    console.log(mode,JSON.stringify(summary))
     if(mode==='D'){
       const failures=runs.filter((_,i)=>stats[i].miss||stats[i].outside||stats[i].duplicates).map(c=>c.id)
       console.log('D exceptions',failures)
       assert.deepEqual(failures,batch==='eval'?['eval-empty-07','eval-stay-04','eval-return-05','eval-return-10']:['dev-return-05','dev-return-10'])
-      assert.equal(sum('duplicates'),0)
-      assert.ok(wait.every(ms=>ms===dwell))
+      assert.equal(duplicates,0)
+      assert.ok(stats.flatMap(s=>s.wait).every(ms=>ms===dwell))
     }
   }
 }
