@@ -56,6 +56,7 @@ func main() {
 	// 3. 注册路由
 	handlers.RegisterVerification(http.DefaultServeMux)
 	handlers.RegisterClips(http.DefaultServeMux)
+	handlers.RegisterRuleStudio(http.DefaultServeMux)
 	http.HandleFunc("/", handlers.SplashHandler)
 	http.HandleFunc("/manage", handlers.AuthMiddleware(handlers.ManageHandler(false)))
 	http.HandleFunc("/app", handlers.AuthMiddleware(handlers.AppHandler))

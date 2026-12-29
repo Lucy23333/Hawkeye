@@ -12,6 +12,7 @@ Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处�
 go test -mod=vendor ./...
 go vet -mod=vendor ./...
 node --test tests/chrome.test.mjs
+node --test tests/rule-preview.test.mjs
 node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
 ```
 
@@ -20,6 +21,8 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 `tests/chrome.test.mjs` 只检查启动参数。Windows 选择 Edge 时将 `CHROME_BIN` 设为本机 `msedge.exe` 的路径，测试启动器会自动添加 `--edge-skip-compat-layer-relaunch`，避免启动进程退出后另一个进程占用临时配置。Chrome 和其他平台沿用原参数。见 [Windows 复验步骤](../docs/internal-acceptance.md#windows-复验)。
 
 ### Mac 内部联调与模拟验收
+
+单独体验 0.10 [可视化规则管理](../docs/event-rules.md#可视化规则管理)时，在交互式终端运行 `bash tests/mac-acceptance.sh --rules`。脚本启动独立空库和回环服务，显示临时登录信息。按回车退出并清理。完整联调会自动验证这个页面。
 
 完整演示运行 `bash tests/mac-acceptance.sh --demo`。它依次执行快速回归、四批对照脚本、独立五帧回放和完整隔离联调。下方分项命令可单独使用。演示顺序、逐项核对方法和待实测范围见[内部验收清单](../docs/internal-acceptance.md)。
 

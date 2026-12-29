@@ -138,6 +138,7 @@ func routes(db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	handlers.RegisterVerification(mux)
 	handlers.RegisterClips(mux)
+	handlers.RegisterRuleStudio(mux)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()

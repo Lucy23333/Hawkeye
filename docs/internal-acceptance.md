@@ -1,4 +1,4 @@
-# 内部验收与演示 · 0.9.9
+# 内部验收与演示 · 0.10
 
 演示从一张合成抓拍出发，检查断网和重启后的原图与回执，再展示多人跟踪的局限、人工复核和无云预警。浏览器模拟采集端，Go 与 MySQL 在本机提供现场服务，外部分析和通知只在故障演练中由回环服务模拟。整个流程无需 Windows、Docker、摄像头或云端账号。
 
@@ -22,6 +22,12 @@ bash tests/mac-acceptance.sh --demo
 - 默认从应用程序目录使用 Chrome，从 `/opt/homebrew/opt/mysql@8.4` 读取 MySQL。非默认路径通过 `CHROME_BIN` 指定可执行文件、`MYSQL_HOME_TEST` 指定安装根目录。若 Node 找不到已安装的 playwright-core，将 `NODE_PATH` 指向包含该包的 node_modules 目录。
 - 保持本机 TCP 18081 和 18443 空闲。临时 MySQL 只使用 Unix 套接字。脚本自行准备临时凭据、证书、数据库和上传目录。无需启动既有开发库，也不要把子脚本单独指向运行中的服务。
 - 只想看固定样本时，在后端目录运行 `node tests/comparison.mjs` 和 `node tests/crossing.mjs`。它们不启动浏览器或服务，无法证明上传、恢复或页面操作通过。
+
+## 0.10 规则管理专项
+
+在后端目录运行 `bash tests/mac-acceptance.sh --rules` 可单独[打开模拟规则页](event-rules.md#可视化规则管理)。它与整套验收使用相同端口，须分开运行。原六段离线讲解页保留 0.9.9 的记录。
+
+完整的 `--demo` 在第 4 段加入 [规则页浏览器测试](../hawkeye-backend/tests/rule-studio.cjs)。核对权限、草稿、回退和导出后，继续原来的断连与复核测试。
 
 ## 六段讲解
 
@@ -51,6 +57,7 @@ bash tests/mac-acceptance.sh --demo
 | □ | 传输与恢复 | [手机补传](../hawkeye-backend/tests/mobile.cjs)、[快照核对](../hawkeye-backend/tests/restored.py)、[重启演练](../hawkeye-backend/tests/recovery.py)达到第 2、3 段的条件。记录队列峰值、字节数、清零和恢复时间。 |
 | □ | 角色与处置 | [权限](../hawkeye-backend/tests/access.py)与[复核](../hawkeye-backend/tests/incidents.cjs)检查值守员设备范围、只读脱敏、撤销、旧会话失效、并发复核冲突和重新打开。删除取消与失败都保留原图，确认删除后无法读取。 |
 | □ | 轨迹与规则 | [tracking.cjs](../hawkeye-backend/tests/tracking.cjs)检查多人独立计时、方向、聚集、画幅不符和长间隔跳转。复核前后原始轨迹相同。低帧率、折返和遮挡仍会误连或漏报。 |
+| □ | 可视化规则管理 | 管理员拖动画框和画线，核对单向、双向、停留、徘徊和人数阈值。禁用项不再命中且从导出文件中排除。过期草稿被拒绝，历史版本回退后配置一致。值守及只读账号无权访问，业务事件列表保持不变。 |
 | □ | 模拟核验与片段 | [核验](../hawkeye-backend/tests/verification.cjs)和[片段](../hawkeye-backend/tests/clips.cjs)检查拒判、撤销、超时、删除和到期。无真实身份、视频或门禁。 |
 | □ | 现场提示与资源 | [latency.cjs](../hawkeye-backend/tests/latency.cjs)检查 20 次回执与页面提示。记录主服务采样跨度和 CPU、RSS 峰值。时延不含真实采集、推理、离线等待及屏幕绘制。 |
 | □ | 退出清理 | 临时服务、浏览器配置、数据库、日志及专用缓存已清除。保留脱敏汇总、现有实例和用户资料。 |

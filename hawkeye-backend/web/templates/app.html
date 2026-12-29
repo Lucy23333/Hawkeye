@@ -15,6 +15,7 @@
             <div class="page-head">
                 <div><h1>设备管理</h1><p class="hint" id="preview-summary" role="status">正在核对预览状态…</p></div>
                 <div class="actions">
+                    {{if .RuleStudio}}<a id="rule-studio" class="action" href="/rules">规则管理</a>{{end}}
                     {{if .Clips}}<a id="clips" class="action" href="/clips">片段复核</a>{{end}}
                     {{if .Verification}}<a id="verification" class="action" href="/verification">模拟核验</a>{{end}}
                     {{if .Mobile}}<a class="action" href="/pairing">手机配对</a>{{end}}
@@ -103,6 +104,7 @@
         const avatar={{.Avatar}}
         if(avatar)document.getElementById('user-avatar').src='/uploads/avatars/'+encodeURIComponent(avatar)
         if(remote){
+            document.getElementById("rule-studio")?.remove()
             document.getElementById("clips")?.remove()
             document.getElementById("verification")?.remove()
             document.querySelectorAll('.menu button:not(#logout)').forEach(btn=>btn.hidden=true)

@@ -171,7 +171,8 @@ func ManageHandler(development bool) http.HandlerFunc {
 			Development  bool
 			Verification bool
 			Clips        bool
-		}{config.AppConfig, mobileEnabled, development, verificationEnabled, clipsEnabled})
+			RuleStudio   bool
+		}{config.AppConfig, mobileEnabled, development, verificationEnabled, clipsEnabled, ruleStudioEnabled})
 	}
 }
 

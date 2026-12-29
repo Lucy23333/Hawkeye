@@ -4,10 +4,14 @@ set -euo pipefail
 umask 077
 test "$(uname -s)" = Darwin
 demo=0
+studio=0
 if [[ $# == 1 && $1 == --demo ]]; then
   demo=1
+elif [[ $# == 1 && $1 == --rules ]]; then
+  if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
+  studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -15,7 +19,7 @@ test -f "$src/tests/service-suite.sh"
 base=${MYSQL_HOME_TEST:-/opt/homebrew/opt/mysql@8.4}
 export CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 test -x "$CHROME_BIN" && test -x "$base/bin/mysqld" && test -x "$base/bin/mysqldump" || exit 1
-node -e 'require("playwright-core")'
+if ((!studio)); then node -e 'require("playwright-core")'; fi
 if lsof -nP -iTCP:18081 -iTCP:18443 -sTCP:LISTEN; then echo "Test ports in use"; exit 1; fi
 work=$(mktemp -d /private/tmp/hk-suite.XXXXXXXX)
 server="" db="" monitor=""
@@ -30,7 +34,7 @@ trap 'echo "Acceptance command failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 trap 'exit 130' INT TERM
 unset AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL HAWKEYE_BENCH_FPS
 unset HAWKEYE_DSN HAWKEYE_MOBILE_ADDR HAWKEYE_MOBILE_CERT HAWKEYE_MOBILE_KEY
-unset HAWKEYE_MAC_FIXTURE PYTHONOPTIMIZE HAWKEYE_CAPTURE_MODE HAWKEYE_DISABLE_SHARED_KEY HAWKEYE_VERIFY_SIM HAWKEYE_CLIP_SIM TEST_SCREENSHOT
+unset HAWKEYE_MAC_FIXTURE PYTHONOPTIMIZE HAWKEYE_CAPTURE_MODE HAWKEYE_DISABLE_SHARED_KEY HAWKEYE_VERIFY_SIM HAWKEYE_CLIP_SIM HAWKEYE_RULE_SIM TEST_SCREENSHOT
 export TMPDIR="$work" GOTMPDIR="$work" GOCACHE="$work/go" GOPROXY=off NO_PROXY=127.0.0.1,localhost
 export UPLOAD_RETENTION_DAYS=30
 export HAWKEYE_ADDR=127.0.0.1:18081 HAWKEYE_AI_MODE=off HAWKEYE_ARMED_HOURS=always DING_WEBHOOK=""
@@ -46,8 +50,10 @@ if ((demo)); then
   done
 fi
 go build -mod=vendor -o "$work/hawkeye" ./cmd/server
-go build -mod=vendor -o "$work/relay" ./cmd/relay
-go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
+if ((!studio)); then
+  go build -mod=vendor -o "$work/relay" ./cmd/relay
+  go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
+fi
 cd "$work"
 "$base/bin/mysqld" --no-defaults --initialize-insecure --basedir="$base" --datadir="$work/db" >init.log 2>&1
 "$base/bin/mysqld" --no-defaults --basedir="$base" --datadir="$work/db" --socket="$work/sql.sock" \
@@ -61,6 +67,17 @@ export ADMIN_USER=testadmin
 ADMIN_PASS=$(openssl rand -hex 24)
 DEVICE_KEY=$(openssl rand -hex 24)
 export ADMIN_PASS DEVICE_KEY
+if ((studio)); then
+  export HAWKEYE_RULE_SIM=1 HAWKEYE_ACCESS_CONTROL=1
+  export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
+  ./hawkeye >server.log 2>&1 &
+  server=$!
+  curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+  kill -0 "$server"
+  printf 'Chrome 无痕窗口打开 http://127.0.0.1:18081/login ，登录后访问 http://127.0.0.1:18081/rules\n本轮账号 %s  临时密码 %s\n' "$ADMIN_USER" "$ADMIN_PASS"
+  read -r -p '按回车结束演示并清理临时库和版本。' || true
+  exit 0
+fi
 if ((demo)); then
   echo '[1/6] 五帧合成回放与人工复核'
   mysql_local -e 'CREATE DATABASE hk_test_demo'

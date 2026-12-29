@@ -16,7 +16,7 @@ func RegisterClips(mux *http.ServeMux) {
 		"delete":    {"id", "revision"},
 		"clear":     {"id", "revision"},
 	}
-	registerSimulation(mux, "/clips", &clipsEnabled, fields, func(w http.ResponseWriter, r *http.Request, action string, request clips.Request) {
+	registerSimulation(mux, "/clips", &clipsEnabled, 1024, fields, func(w http.ResponseWriter, r *http.Request, action string, request clips.Request) {
 		s, err := lab.Run(action, request)
 		switch err {
 		case nil:

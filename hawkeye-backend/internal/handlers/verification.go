@@ -11,7 +11,7 @@ var verificationEnabled bool
 
 func RegisterVerification(mux *http.ServeMux) {
 	lab := verification.New()
-	registerSimulation(mux, "/verification", &verificationEnabled, simulationFields,
+	registerSimulation(mux, "/verification", &verificationEnabled, 1024, simulationFields,
 		func(w http.ResponseWriter, r *http.Request, action string, request verification.Request) {
 			snapshot, err := lab.Run(action, request)
 			switch err {

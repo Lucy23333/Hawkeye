@@ -46,7 +46,7 @@ test "$(query "SELECT COUNT(*) FROM events WHERE JSON_UNQUOTE(JSON_EXTRACT(rule_
 echo "Database reconciliation PASS"
 
 # Run mutable queue and authorization fixtures after all fixed-count assertions.
-export HAWKEYE_ACCESS_CONTROL=1 HAWKEYE_VERIFY_SIM=1 HAWKEYE_CLIP_SIM=1
+export HAWKEYE_ACCESS_CONTROL=1 HAWKEYE_VERIFY_SIM=1 HAWKEYE_CLIP_SIM=1 HAWKEYE_RULE_SIM=1
 export HAWKEYE_RULES_JSON
 HAWKEYE_RULES_JSON=$(cat "$src/tests/rules.json")
 ./hawkeye >server.log 2>&1 &
@@ -58,6 +58,7 @@ python3 -B "$src/tests/access.py"
 node "$src/tests/incidents.cjs"
 if [[ ${demo:-0} == 1 ]]; then echo '[4/6] 逐人停留、越线方向、长间隔与客户端断连'; fi
 node "$src/tests/tracking.cjs"
+node "$src/tests/rule-studio.cjs"
 node "$src/tests/optional-client.cjs"
 if [[ ${demo:-0} == 1 ]]; then echo '[5/6] 虚构对象授权、拒判与合成片段复核'; fi
 node "$src/tests/verification.cjs"

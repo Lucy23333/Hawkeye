@@ -9,7 +9,7 @@ import (
 )
 
 // Simulations are registered on the main and local development servers only.
-func registerSimulation[T any](mux *http.ServeMux, path string, enabled *bool, fields map[string][]string,
+func registerSimulation[T any](mux *http.ServeMux, path string, enabled *bool, limit int64, fields map[string][]string,
 	run func(http.ResponseWriter, *http.Request, string, T)) {
 	h := AuthMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if !*enabled {
@@ -32,7 +32,7 @@ func registerSimulation[T any](mux *http.ServeMux, path string, enabled *bool, f
 			if !requireCSRF(w, r) {
 				return
 			}
-			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 			action = simulationAction(raw, &request, fields)
 			if err != nil || action == "" {
 				http.Error(w, "Invalid simulation", 400)

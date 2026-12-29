@@ -6,6 +6,8 @@ Hawkeye 是一个支持本地人员检测的监控与预警项目。浏览器或
 
 在 Mac 上可以使用已有的 Chrome 和 MySQL 工具运行[六段模拟演示与内部验收](docs/internal-acceptance.md)。演示使用临时空库，结束后自动清理。
 
+想自己画警戒线、试跑入区停留或多人聚集时，在 `hawkeye-backend` 下运行 `bash tests/mac-acceptance.sh --rules`，按终端提示进入[可视化规则管理](docs/event-rules.md#可视化规则管理)。只使用模拟数据。
+
 ## 不接摄像头也能试用
 
 准备 Docker、支持 `docker compose up --wait` 的 Compose 插件和 POSIX shell。在仓库根目录执行以下命令。首次运行需要下载基础镜像。
