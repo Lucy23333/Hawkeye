@@ -25,6 +25,11 @@ func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Recheck long-lived browser sessions on every event and heartbeat.
 func (b *SSEBroker) ServeChecked(w http.ResponseWriter, r *http.Request, valid func() bool) {
+	b.ServeFiltered(w, r, valid, nil)
+}
+
+// Filter at the subscriber boundary before writing any event payload.
+func (b *SSEBroker) ServeFiltered(w http.ResponseWriter, r *http.Request, valid func() bool, allow func(string) bool) {
 	// 1. 设置 SSE 专用头信息
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -67,6 +72,9 @@ func (b *SSEBroker) ServeChecked(w http.ResponseWriter, r *http.Request, valid f
 	for {
 		select {
 		case msg := <-msgChan:
+			if allow != nil && !allow(msg) {
+				continue
+			}
 			if !send("data: " + msg + "\n\n") {
 				return
 			}

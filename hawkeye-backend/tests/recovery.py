@@ -14,7 +14,9 @@ import urllib.request
 root = Path.cwd()
 addr = "http://127.0.0.1:18081"
 assert os.environ["HAWKEYE_ADDR"] == addr[7:]
-assert "@tcp(127.0.0.1:" in os.environ["HAWKEYE_DSN"] and "/stage_ci?" in os.environ["HAWKEYE_DSN"]
+dsn = os.environ["HAWKEYE_DSN"]
+mac = dsn == f"root@unix({root}/sql.sock)/stage_ci?parseTime=true&loc=UTC"
+assert (mac and (root / "sql.sock").is_socket()) or ("@tcp(127.0.0.1:" in dsn and "/stage_ci?" in dsn)
 folder = root / "recovery"
 folder.mkdir()
 (folder / "uploads").mkdir()
@@ -25,6 +27,8 @@ for number in range(1, 151):
 blocked = threading.Event()
 release = threading.Event()
 receipts = []
+body_bytes = {"notice": 0, "describe": 0}
+byte_lock = threading.Lock()
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -32,7 +36,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        with byte_lock:
+            body_bytes[self.path.lstrip("/")] += len(body)
+        data = json.loads(body)
         code = 200
         if self.path == "/notice":
             message = data["markdown"]["text"]
@@ -94,7 +101,9 @@ def upload(device):
 
 
 def start():
-    return subprocess.Popen([root/"hawkeye"], cwd=folder, env=env, stdout=subprocess.DEVNULL)
+    # On macOS a test-only entry point trusts just the local mock certificate.
+    args = [root/"recovery.test", "-test.run=^TestLoopbackRecovery$"] if mac else [root/"hawkeye"]
+    return subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.DEVNULL)
 
 
 def until(check, seconds):
@@ -119,10 +128,14 @@ try:
     server.kill()
     server.wait()
     release.set()
+    restarted = time.monotonic()
     server = start()
     until(lambda: get("/health")["status"] == "ok", 15)
+    healthy = time.monotonic()
     assert post("/login", {"username": "testadmin", "password": env["ADMIN_PASS"]}) == b"OK"
     until(lambda: get("/api/queue")["processed"] == 150, 100)
+    print("Restart to observed health %.3fs, to 150 processed %.3fs (400ms poll)" %
+          (healthy-restarted, time.monotonic()-restarted))
     incomplete = get("/api/events/history?id="+env["INCOMPLETE_ID"])["steps"]
     assert incomplete[0]["Time"] == "时间不详"
     assert incomplete[-1]["State"] == "failed" and incomplete[-1]["Reason"] == "image_unavailable"
@@ -146,6 +159,7 @@ try:
     assert stats["total"] == 175 and stats["processed"] == 152 and stats["failed"] == 1
     assert stats["alerts"] == 4 and stats["pending"] == 3 and sum(stats["counts"]) == 4
     assert len(get("/api/events?alerts=open")["events"]) == 3
+    print("Loopback mock request body bytes", body_bytes)
     print("503 retry, rejected receipt, idempotent close, history, 175 rows and seven-day totals PASS")
 finally:
     release.set()

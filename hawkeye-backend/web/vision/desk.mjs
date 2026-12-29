@@ -1,4 +1,6 @@
-import {shell} from './shell.mjs'
+import {riskLabel,ruleSummary} from './incident.mjs'
+import {captureTime} from './health.mjs'
+import {shell,signOut} from './shell.mjs'
 import {removeCapture} from './remove.mjs'
 const dev=document.body.dataset.mode==='dev'
 const env=dev?'本机开发':'试运行'
@@ -15,12 +17,29 @@ const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[k]+'
 document.body.innerHTML=`
 <main id="desk">
 <div class="row"><div><h1>值守总览</h1><p class="hint">${dev?'本机开发 · 仅使用测试数据，外发与自动清理已关闭':'自动识别人员，按布防时段预警。值守时请保持页面在前台。'}</p></div>
-<div class="tags"><button id="refresh">${icon('refresh')} 刷新</button><button class="main" id="startWatch">${icon('lens')} 自动值守</button></div></div>
+<div class="tags"><button id="refresh">${icon('refresh')} 刷新</button><button id="logout" hidden>退出登录</button><button class="main" id="startWatch" hidden>${icon('lens')} 自动值守</button></div></div>
 <div id="watch" hidden><div class="row"><label>本机设备 <input id="device" value="WEB-01" maxlength="40" size="12"></label><span id="watchStatus">相机未启动</span><button id="stopWatch">关闭值守区</button></div></div>
 <div id="notice" role="status"></div><div id="overview" aria-live="polite">正在加载全库统计…</div>
 <div class="rail"><h2>抓拍记录</h2><div class="tools"><button id="all" aria-pressed="true">全部抓拍</button><button id="alerts" aria-pressed="false">待处理预警</button><button id="closed" aria-pressed="false">已关闭</button><input id="search" placeholder="文件名、分析、标签" type="search" aria-label="搜索抓拍"></div></div>
 <output id="status" aria-live="polite"></output><section id="events"></section><div role="status" id="feedback"></div></main>`
 shell(dev)
+let role
+const logout=byId('logout')
+logout.onclick=signOut
+async function loadRole(){
+ const session=await (await api('/api/session')).json()
+ role=session.role
+ if(!['admin','operator','viewer'].includes(role))throw Error('无法核对账号权限')
+ for(const id of ['nav-home','nav-dash','nav-me','startWatch']){
+  if(byId(id))byId(id).hidden=role!=='admin'
+ }
+ logout.hidden=dev||role==='admin'
+ if(role!=='admin'){
+  document.querySelector('#desk .hint').textContent=(role==='viewer'?'只读，显示脱敏记录':'值守，可查看原图和确认关闭')+' · 仅显示授权设备'
+  byId('search').hidden=role==='viewer'
+ }
+ if(role==='viewer')byId('live').textContent='只读模式，请按需刷新'
+}
 const list=byId('events'), status=byId('status'), live=byId('live')
 let revision=0,filter='all',stream,timer,searchTimer,frame,fit
 const node=(tag,value,cls='')=>{
@@ -38,11 +57,12 @@ async function api(path,body){
  const token=document.cookie.split('; ').find(c=>c.startsWith('csrf='))?.slice(5)
  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':token||''},body:JSON.stringify(body)}:{cache:'no-store'})
  if(r.redirected||r.status===401)throw Error(dev?'请先进入开发环境':'登录已过期，请重新登录')
+ if(path==='/api/events/update'&&r.status===409){refresh();throw Error('处置已更新，请重新核对')}
  if(!r.ok)throw Error('请求失败 · '+r.status)
  return r
 }
 function listen(){
- if(stream)return
+ if(stream||role==='viewer')return
  stream=new EventSource('/api/events/subscribe')
  stream.onopen=()=>{live.textContent='预警已连接';live.className='online';refresh()}
  stream.onerror=()=>{live.textContent=stream.readyState===2?'连接已关闭，请重新登录':'预警重连中';live.className=''}
@@ -57,24 +77,24 @@ function card(e){
  const wrap=node('article',''),link=node('a','','photo'),img=node('img','')
  const closed=e.Status==='closed',d=e.Rule
  wrap.dataset.event=e.ID
- link.href=img.src='/uploads/'+encodeURIComponent(e.Filename)
+ if(role!=='viewer'&&e.Filename)link.href=img.src='/uploads/'+encodeURIComponent(e.Filename)
  link.target='_blank';link.rel='noopener'
  img.alt='查看原图 #'+e.ID;img.loading='lazy'
- link.append(img,node('span',closed?'已关闭':d?.status==='alert'?'人员预警':'待复核',closed?'closed':d?.status))
+ link.append(img,node('span',closed?'已关闭':e.Status==='reviewing'?'复核中':d?.status==='review'?'待复核':riskLabel(d),closed?'closed':d?.status))
  const content=node('div','','content'),row=node('div','','row')
  row.append(node('strong',e.DeviceID),node('small','#'+e.ID+' · '+e.CaptureTime))
  const source=({manual:'手动',detector:'自动识别',legacy:'历史',replay:'回放'})[d?.source]||''
- let details=source
+ let details=[source,ruleSummary(d),captureTime(d)].filter(Boolean).join(' · ')
  if(e.Tags)try{const m=JSON.parse(e.Tags);if(m.ms!=null)details+=' · '+m.ms+' ms · '+(m.boxes||[]).length+' 个框'}catch{}
- const why=node('p',d?.reason||'历史抓拍 · 无规则记录')
+ const why=node('p',(e.Status==='reviewing'?riskLabel(d)+' · ':'')+(d?.reason||'历史抓拍 · 无规则记录'))
  const ai=(d?.simulation?'模拟 '+d.simulation+' · ':'')+(e.AIAnalysis||(e.AnalysisStatus==='failed'?(e.AnalysisError==='auth'?'凭证或权限异常':'分析不可用')+'，请人工复核':e.AnalysisStatus==='skipped'?'未调用云端 AI':'分析进度见时间线'))
- const foot=node('footer',''),ack=node('button',closed?'已关闭':'确认关闭'),history=node('button','时间线'),remove=node('button','删除','danger')
+ const foot=node('footer',''),ack=node('button',closed?'已关闭':'确认关闭'),history=node('button','复核与时间线'),remove=node('button','删除','danger')
  history.dataset.history=e.ID;ack.disabled=closed
  remove.insertAdjacentHTML('afterbegin',icon('clear'))
  ack.onclick=async()=>{
   ack.disabled=true
   try{
-   const r=await api('/api/events/update',{filename:e.Filename,status:'closed'})
+   const r=await api('/api/events/update',{filename:e.Filename,status:'closed',expected_status:e.Status,expected_revision:e.QuickRevision})
    if((await r.json()).status!=='ok')throw Error('未确认关闭，请刷新核对')
    tell('已关闭 #'+e.ID+'，原图已保留');refresh()
   }catch(err){tell(err.message);ack.disabled=false}
@@ -88,9 +108,14 @@ function card(e){
   }catch(err){tell(err.name==='TypeError'?'未确认删除，请刷新并检查连接':err.message)}
   finally{remove.disabled=false}
  }
- foot.append(history,ack,remove)
+ if(role!=='viewer'){
+  foot.append(history)
+  if(e.QuickRevision||closed)foot.append(ack)
+ }
+ if(role==='admin')foot.append(remove)
  content.append(row,why,node('small',details),node('div',ai,'desc'),foot)
- wrap.append(link,content)
+ if(role!=='viewer')wrap.append(link)
+ wrap.append(content)
  return wrap
 }
 async function refresh(){
@@ -99,6 +124,7 @@ async function refresh(){
  if(filter==='closed')q.set('status','closed')
  if(byId('search').value.trim())q.set('q',byId('search').value.trim())
  try{
+  if(!role)await loadRole()
   const {events}=await (await api('/api/events?'+q)).json()
   if(rev!==revision)return
   listen()
@@ -109,13 +135,14 @@ async function refresh(){
   if(!records.length){
    const empty=node('div','','empty')
    empty.innerHTML=icon(filter==='alerts'?'clock':'log')
-   empty.append(node('p',q.has('q')?'没有匹配的抓拍':filter==='alerts'?'暂无待处理预警':filter==='closed'?'暂无已关闭记录':dev?'暂无抓拍，运行 02 回放或打开自动值守':'暂无抓拍，打开自动值守开始采集'))
+   empty.append(node('p',q.has('q')?'没有匹配的抓拍':filter==='alerts'?'暂无待处理预警':filter==='closed'?'暂无已关闭记录':role!=='admin'?'暂无抓拍':dev?'暂无抓拍，运行 02 回放或打开自动值守':'暂无抓拍，打开自动值守开始采集'))
    list.append(empty)
   }
   document.dispatchEvent(new Event('hawkeye:refresh'))
  }catch(e){
   if(rev!==revision)return
   list.replaceChildren();status.textContent=e.message
+  role=null
   if(dev)byId('login').hidden=false
  }
 }
@@ -169,6 +196,7 @@ byId('startWatch').onclick=()=>{
 byId('stopWatch').onclick=()=>{
  fit?.disconnect();frame?.remove();frame=null;watch.hidden=true;refresh()
 }
-window.addEventListener('pageshow',e=>{if(e.persisted)refresh()})
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+document.addEventListener('hawkeye:reviewed',refresh)
 await import('./history.mjs')
 refresh()

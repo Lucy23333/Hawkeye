@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>规则管理 · Hawkeye</title>
+<link rel="stylesheet" href="/vision/ui.css">
+<link rel="stylesheet" href="/vision/rule-studio.css">
+<script type="module" src="/vision/rule-studio.mjs"></script>
+</head>
+<body>
+<main>
+<header class="row"><a href="/manage">← 设备管理</a><strong>HAWKEYE　 /　 <span>模拟环境</span></strong></header>
+<div class="row heading">
+  <div><h1>规则管理</h1><p class="hint">在合成画面上标定范围并试跑。不会修改现场规则、写入事件或发送通知。</p></div>
+  <div class="actions"><span id="state" role="status">正在读取…</span><button id="export" disabled>导出配置</button><button class="main" id="save" disabled>保存版本</button></div>
+</div>
+<div id="notice" role="alert"></div>
+<div id="studio" hidden>
+ <div class="workspace">
+  <article class="monitor">
+   <div class="row"><h2>东侧入口 <small>SIM-ENTRY</small></h2>
+    <div class="tools"><button id="place" aria-pressed="false">定位样本</button><button id="reset">重置图形</button></div>
+   </div>
+   <svg id="scene" viewBox="0 0 960 540" role="img" aria-label="东侧入口模拟俯视图，拖动绘制区域或线段，也可在坐标栏中输入数值">
+    <defs>
+     <pattern id="floor" width="96" height="54" patternUnits="userSpaceOnUse">
+      <rect width="96" height="54" fill="#354953"/>
+      <path d="M0 54V0H96" fill="none" stroke="#1e343f" stroke-width="2"/>
+      <path d="M2 53V2H94" fill="none" stroke="#aec1c9" opacity=".12"/>
+     </pattern>
+     <pattern id="stripe" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <rect width="12" height="24" fill="#e2b979"/>
+     </pattern>
+     <pattern id="grate" width="14" height="8" patternUnits="userSpaceOnUse">
+      <rect width="12" height="7" fill="#29434f"/>
+     </pattern>
+     <linearGradient id="glass" x2="1" y2="1"><stop stop-color="#6396a6"/><stop offset="1" stop-color="#223945"/></linearGradient>
+     <radialGradient id="light"><stop stop-color="#d9f2ff" stop-opacity=".1"/><stop offset="1" stop-color="#071b27" stop-opacity=".42"/></radialGradient>
+     <g id="wall">
+      <rect width="960" height="94" fill="#162b35"/>
+      <path d="M0 0H960V75H0Z" fill="url(#grate)"/>
+      <rect y="76" width="960" height="10" fill="#627782"/>
+      <rect x="216" width="528" height="88" fill="#101f28"/>
+      <path d="M226 0H467V70H226ZM493 0H734V70H493Z" fill="url(#glass)" stroke="#587784" stroke-width="5"/>
+      <path d="M255 70L325 0H368L298 70ZM538 70L608 0H651L581 70Z" opacity=".14" fill="#e3f4ff"/>
+      <path d="M226 81H734M480 0V70" stroke="#89a5b0" stroke-width="3"/>
+      <path d="M0 100H960" stroke="#071721" opacity=".4" stroke-width="12"/>
+      <rect x="193" y="89" width="574" height="7" fill="url(#stripe)"/>
+     </g>
+     <g id="post"><ellipse cx="10" cy="6" rx="21" ry="13" fill="#10222e" opacity=".55"/><circle r="14" fill="#152733"/><circle r="10" fill="#d5a85e"/><circle r="6" fill="#45525a"/></g>
+     <g id="pathway">
+      <rect width="126" height="294" fill="#d7e5e7" opacity=".045"/>
+      <path d="M0 0H126M0 42H126M0 84H126M0 126H126M0 168H126M0 210H126M0 252H126M0 294H126" stroke="#d7e6e9" stroke-width="19" opacity=".24"/>
+     </g>
+    </defs>
+    <rect width="960" height="540" fill="url(#floor)"/>
+    <use href="#wall"/><use href="#wall" transform="translate(960 540) rotate(180)"/>
+    <use href="#pathway" x="108" y="123"/>
+    <path d="M0 134H960M0 406H960" stroke="#e0c38a" stroke-width="3" stroke-dasharray="28 18" opacity=".48"/>
+    <path d="M289 249L314 270L289 291M316 249L341 270L316 291M875 249L900 270L875 291" fill="none" stroke="#d6e1e4" stroke-width="9" opacity=".32"/>
+    <use href="#post" x="63" y="125"/><use href="#post" x="63" y="415"/>
+    <use href="#post" x="897" y="125"/><use href="#post" x="897" y="415"/>
+    <rect width="960" height="540" fill="url(#light)"/>
+    <g id="geometry"></g><g id="actors"></g>
+    <g fill="#ebf8ff" font-family="monospace" font-size="17">
+     <text x="24" y="40">CAM 01　/　SIM</text><text x="935" y="40" text-anchor="end">1280 × 720</text>
+     <text x="24" y="512" id="clock"></text><text x="935" y="512" text-anchor="end">4 FPS</text>
+    </g>
+   </svg>
+   <p class="hint" id="drawHint"></p>
+   <div class="row playback">
+    <select id="sample" aria-label="选择模拟场景">
+     <option value="arrive">入区后停留</option><option value="east">从左向右</option><option value="west">从右向左</option>
+     <option value="south">从上向下</option><option value="north">从下向上</option><option value="stay">原地停留</option>
+     <option value="loiter">往返走动</option><option value="group">多人聚集</option>
+    </select>
+    <label hidden id="peopleLabel">人数 <input id="people" type="number" min="2" max="8" value="3"></label>
+    <button id="play" class="main">播放</button>
+    <input type="range" id="frame" min="0" max="40" value="0" aria-label="查看模拟帧">
+    <output id="time" for="frame"></output>
+   </div>
+   <div class="row"><h3>试跑结果</h3><small>10 秒全程 · 点击命中项定位</small></div>
+   <div id="hits" aria-live="polite"></div>
+  </article>
+  <article class="editor">
+   <div class="row"><h2>行为规则 <small id="count"></small></h2><button id="add">＋ 添加规则</button></div>
+   <div id="list"></div>
+   <fieldset id="fields">
+    <div class="row"><h3>编辑规则</h3><button id="remove">删除</button></div>
+    <div class="pair">
+     <label>规则编号<input id="ruleID" maxlength="64" autocomplete="off" spellcheck="false"></label>
+     <label>预警等级<select id="level"><option value="record">仅记录</option><option value="attention">关注</option><option value="warning">警告</option><option value="emergency">紧急</option></select></label>
+     <label>行为类型<select id="kind"><option value="dwell">区域停留</option><option value="cross">越线 / 逆行</option><option value="loiter">疑似徘徊</option><option value="crowd">区域聚集</option></select></label>
+     <label id="holdLabel">持续时间（秒）<input type="number" id="hold" step="0.001"></label>
+     <label id="directionLabel">触发方向<select id="direction"><option value="both">双向越线</option><option value="negative">正侧 → 负侧</option><option value="positive">负侧 → 正侧</option></select></label>
+     <label id="minLabel">人数阈值<input type="number" id="minPeople" min="2" max="8" step="1"></label>
+    </div>
+    <p id="constraint" class="hint"></p>
+    <details><summary>精确坐标（画面百分比）</summary>
+     <div class="coords">
+      <label>X₁<input id="x1" type="number" min="0" max="100" step="0.1"></label>
+      <label>Y₁<input id="y1" type="number" min="0" max="100" step="0.1"></label>
+      <label>X₂<input id="x2" type="number" min="0" max="100" step="0.1"></label>
+      <label>Y₂<input id="y2" type="number" min="0" max="100" step="0.1"></label>
+     </div>
+    </details>
+   </fieldset>
+  </article>
+ </div>
+ <article class="versions">
+  <div><h2>版本记录</h2><p class="hint">保留最近 20 版，服务重启后清空。回退会生成新版本。</p></div>
+  <div class="actions"><select id="history" aria-label="历史版本"></select><button id="restore">回退到此版</button><button id="reload">重新读取</button></div>
+ </article>
+</div>
+</main>
+</body>
+</html>

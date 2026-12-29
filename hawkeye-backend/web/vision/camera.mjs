@@ -1,10 +1,21 @@
+import {footPoint,observation,riskLabel} from './incident.mjs'
+import {outbox} from './outbox.mjs'
+import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
+import {LocalDetector} from './inference.mjs'
+import {Behavior} from './behavior.mjs'
+import {Tracker} from './tracking.mjs'
 
+const randomID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
 const el = id => document.getElementById(id)
 const video = document.querySelector('video')
 const overlay = document.querySelector('canvas')
 const start = el('start'), snap = el('snap'), auto = el('auto'), preview = el('preview')
 const eco = el('eco'), strict = el('strict'), timing = el('timing')
+const tracking=el('tracking'),rate=el('rate')
+const behavior=el('behavior')
+const profile=JSON.parse(document.body.dataset.behavior||'null')
+const usesBehavior=()=>auto.checked&&tracking.checked&&profile&&behavior.checked
 const state = el('state'), stats = el('stats'), network = el('network')
 const mobile = document.body.dataset.mobile
 const id = mobile || new URLSearchParams(location.search).get('id') || 'WEB-01'
@@ -17,7 +28,7 @@ const edges = ['left','top','right','bottom'].map(el)
 const presets = {left:[0,0,50,100],right:[50,0,100,100],lower:[0,50,100,100],center:[25,25,75,75]}
 const zoneHelp = el('zoneHint').textContent
 function readZone() {
-  if (!auto.checked || zone.value === 'all') return null
+  if (usesBehavior() || !auto.checked || zone.value === 'all') return null
   const [left,top,right,bottom] = edges.map(input=>input.valueAsNumber/100)
   if (edges.some(input=>!input.validity.valid) || !(left<right && top<bottom)) return false
   return {left,top,right,bottom}
@@ -38,7 +49,7 @@ function setBounds(values) {
   showZone()
 }
 function lockRules(locked) {
-  for (const control of [auto,eco,strict,zone,dwell,...edges]) control.disabled = locked
+  for (const control of [auto,eco,strict,zone,dwell,tracking,rate,behavior,...edges]) control.disabled = locked
   map.classList.toggle('locked',locked)
   drag = null
 }
@@ -69,51 +80,117 @@ zone.onchange = ()=>{
 for (const input of edges) input.oninput = ()=>{zone.value='custom';showZone()}
 dwell.onchange = ()=>describe()
 
-let current
-let queue
-const mobileHeaders = {'X-Hawkeye-Mobile':'1', Accept:'application/json'}
+let current,queue,disconnected,needsIdle=false
+const csrf=()=>document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
+const pinned=csrf()
+// Never borrow a newly logged-in user's CSRF token for old-tab captures.
+const headers=mobile?{'X-Hawkeye-Mobile':'1',Accept:'application/json'}:
+  {'X-CSRF-Token':pinned||'',Accept:'application/json'}
 function denied(){
   stop()
   start.disabled=true
-  tell('授权已失效，请返回手机配对页。',true)
+  tell(mobile?'授权失效，请返回手机配对页。':'会话或设备授权失效，请用原账号登录并重新打开本设备。',true)
 }
-if(mobile){
-  el('back').href='/'
-  el('back').textContent='配对状态'
-  const {outbox}=await import('./outbox.mjs')
-  queue=outbox(id,async item=>{
-    const form=makeForm(item)
-    form.append('request_id',item.key)
-    form.append('captured_ms',String(item.captured))
-    const controller = new AbortController()
-    const timer = setTimeout(()=>controller.abort(),12000)
-    try {
-      return await fetch('/upload',{method:'POST',headers:mobileHeaders,body:form,signal:controller.signal})
-    }finally{clearTimeout(timer)}
-  },(result,kind)=>saved(current,result,kind==='manual'),denied)
-  let previous=-1, changed=0, sending=false
-  async function beat(){
-    if(sending||start.disabled)return
-    const now=performance.now()
-    if(video.currentTime!==previous){changed=now;previous=video.currentTime}
-    let mode='idle'
-    if(current){
-      if(document.hidden)mode='paused'
-      else if(!readable() || now-changed>10000)mode='stalled'
-      else if(!auto.checked)mode='manual'
-      else if(current.failed)mode='degraded'
-      else mode=now-current.lastResult<8000?'active':'stalled'
+function report(message,count,held=0){
+  // A restored outbox can finish between two heartbeat ticks.
+  if(count)needsIdle=true
+  el('sync').textContent=message
+  el('discard').hidden=!count
+  el('clearHeld').hidden=!held
+}
+async function send(item){
+  if(!mobile&&csrf()!==pinned)return {status:401}
+  const form=makeForm(item)
+  form.append('request_id',item.key)
+  form.append('captured_ms',String(item.captured))
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),12000)
+  try{
+    const response=await fetch('/upload',{method:'POST',headers,body:form,signal:controller.signal})
+    const result={status:response.status,redirected:response.redirected,
+      retryAfter:Number(response.headers.get('Retry-After'))}
+    if(response.ok&&!response.redirected){
+      try{result.ack=await response.json()}
+      catch(err){
+        // Unreadable successful replies need review. Network loss still retries.
+        if(!(err instanceof SyntaxError))throw err
+      }
     }
-    const controller=new AbortController()
-    const timer=setTimeout(()=>controller.abort(),7000)
+    return result
+  }finally{clearTimeout(timer)}
+}
+async function initialize(){
+  let account=null
+  if(mobile){
+    el('back').href='/'
+    el('back').textContent='配对状态'
+  }else{
+    if(!pinned)return denied()
+    const r=await fetch('/api/session',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+    if(r.redirected||r.status===401||r.status===403)return denied()
+    if(!r.ok)throw Error()
+    const session=await r.json()
+    if(csrf()!==pinned||!session.account||session.role!=='admin')return denied()
+    if(session.receipts===false){
+      el('persistence').hidden=true
+      report('兼容模式，抓拍仅在线提交。已有待传照片需恢复回执功能后再补传。',0)
+      start.disabled=false
+      return
+    }
+    account=session.account
+  }
+  queue=await outbox({account,id,send,report,denied,
+    onSaved:(result,kind,runID)=>saved(current?.id===runID?current:null,result,kind==='manual')})
+  for(const key of ['discard','clearHeld']){
+    el(key).onclick=async()=>{
+      const held=key==='clearHeld'
+      if(!confirm('清除本设备'+(held?'需人工处理的':'全部待传')+'照片？操作不可撤销，正在发送的照片仍可能送达。'))return
+      try{await queue.discard(held)}
+      catch{tell('清除失败，请检查本机存储。',true)}
+    }
+  }
+  start.disabled=false
+  monitor()
+}
+
+function monitor(){
+  let sending=false,lastBeat=0,repeat=false
+  const label=el('heartbeat')
+  async function beat(){
+    if(start.disabled)return
+    if(sending){repeat=true;return}
+    if(!mobile&&csrf()!==pinned)return queue.pause()
+    const {count,oldest}=queue.stats
+    // Opening a camera configuration page must not register a phantom device.
+    if(!mobile&&!current&&!needsIdle&&!count&&!disconnected)return
+    const changed=current?.lastFrame||disconnected?.lastFrame||0
+    const mode=disconnected?'stalled':cameraMode(current,document.hidden,auto.checked,readable(),changed,Date.now())
+    // Retry the final empty heartbeat even after stopping or reloading offline.
+    if(mode!=='idle'||count)needsIdle=true
+    const body={device_id:id,state:mode,last_frame_ms:changed,last_inference_ms:current?.lastResult||disconnected?.lastResult||0,
+      queue_length:count,oldest_ms:oldest}
+    const extra=mobile?{'X-Camera-State':mode,'X-Last-Frame-Ms':String(changed),
+      'X-Last-Inference-Ms':String(body.last_inference_ms),'X-Queue-Length':String(count),'X-Oldest-Ms':String(oldest)}:
+      {'Content-Type':'application/json'}
     sending=true
     try{
-      const r=await fetch('/beat',{method:'POST',headers:{...mobileHeaders,'X-Camera-State':mode},signal:controller.signal})
-      if(r.status===401||r.status===403)denied()
-    }catch{}finally{sending=false;clearTimeout(timer)}
+      const r=await fetch(mobile?'/beat':'/api/heartbeat',{method:'POST',headers:{...headers,...extra},
+        body:mobile?undefined:JSON.stringify(body),signal:AbortSignal.timeout(7000)})
+      if(r.redirected||r.status===401||r.status===403)return queue.pause()
+      if(!r.ok)throw Error()
+      lastBeat=Date.now()
+      if(mode==='idle'&&!count)needsIdle=false
+      label.textContent=cameraStates[mode]+' · 最近心跳 '+new Date(lastBeat).toLocaleTimeString()
+    }catch{
+      label.textContent='心跳未确认，请检查现场服务与网络'+(lastBeat?'，上次成功 '+new Date(lastBeat).toLocaleTimeString():'')
+    }finally{
+      sending=false
+      if(repeat){repeat=false;beat()}
+    }
   }
   setInterval(beat,10000)
   document.addEventListener('visibilitychange',beat)
+  window.addEventListener('online',beat)
   beat()
 }
 function tell(message, warn=false) {
@@ -138,37 +215,67 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
 const valid = run => run === current && !document.hidden
 const readable = () => video.readyState >= 2 && video.videoWidth && !video.paused
 
-function makeForm({kind,count,blob}) {
+// A playing media clock alone does not prove a new frame was delivered.
+// Use the same frame sequence for monitoring, inference and preview.
+const freshFrame=run=>readable()&&!run.waitingSince&&Date.now()-run.lastFrame<=3000
+function trackFrames(run){
+  const mark=()=>{
+    if(valid(run)&&readable()){
+      run.waitingSince=0
+      run.lastFrame=Date.now()
+      run.frameTime=Math.round(performance.now())
+      if(++run.frames===1 && run.playing)snap.disabled=false
+    }
+  }
+  if(video.requestVideoFrameCallback){
+    const next=()=>{
+      if(current!==run)return
+      mark()
+      run.callback=video.requestVideoFrameCallback(next)
+    }
+    run.callback=video.requestVideoFrameCallback(next)
+  }else{
+    let previous=-1
+    run.poll=setInterval(()=>{
+      if(!valid(run)||!readable()||video.currentTime===previous)return
+      previous=video.currentTime
+      mark()
+    },200)
+  }
+}
+
+function makeForm({kind,count,blob,observed}) {
   const live=kind==='stream'
   const form = new FormData()
   form.append('device_id',id)
   form.append('image',blob,live?'preview.jpg':'evidence.jpg')
   if (live) form.append('mode','stream')
   else form.append('capture_source',kind)
-  if (kind === 'detector') form.append('person_count',String(count))
+  if (kind === 'detector') {
+    form.append('person_count',String(count))
+    if(observed)form.append('observation',observed)
+  }
   return form
 }
 
-async function upload(run, image, kind, count) {
-  const captured=Date.now()
+async function upload(run, image, kind, count, observed, captured=Date.now()) {
   const live = kind === 'stream'
   const blob = await new Promise(resolve => image.toBlob(resolve,'image/jpeg',live ? .55 : .9))
   if (!blob || !valid(run) || (live && !preview.checked)) throw Error('上传已暂停')
-  const item={kind,count,blob,captured}
-  if (mobile && !live) {
-    await queue(item)
+  const item={kind,count,blob,captured,runID:run.id,observed}
+  if (queue && !live) {
+    await queue.enqueue(item)
     return
   }
   const form=makeForm(item)
-  const csrf = document.cookie.split('; ').find(part=>part.startsWith('csrf='))?.slice(5)
-  if (!mobile && !csrf) throw Error('请重新登录')
+  if (!mobile && csrf()!==pinned) throw Error('请重新登录')
   const controller = new AbortController()
   const timeout = setTimeout(()=>controller.abort(),live?4500:10000)
   run.requests.add(controller)
   try {
     const response = await fetch(live?'/api/preview':'/upload',{
       method:'POST',body:form,signal:controller.signal,
-      headers:mobile ? mobileHeaders : {'X-CSRF-Token':csrf,Accept:'application/json'}
+      headers
     })
     if (response.status === 401 || response.status === 403) throw Error('请检查登录状态和设备权限')
     if (response.status === 429) throw Error('达到上传限额，请稍后再试')
@@ -183,15 +290,19 @@ async function upload(run, image, kind, count) {
 function saved(run,result,manual){
     if (run && !manual) el('detail').textContent = '本次自动抓拍 '+(++run.saved)+' 张'
     const alert = result.rule.status === 'alert'
-    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?'人员预警':'已保存')+' #'+result.id+' · '+result.rule.reason,alert)
+    const rule=result.rule
+    if(run && !manual && run.episode && rule.observation?.episode_id===run.episode && rule.policy?.merge_seconds){
+      run.followUntil=run.began+rule.policy.merge_seconds*1000
+    }
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
 }
 
-async function capture(run, image, count) {
+async function capture(run, image, count, observed, captured) {
   const manual = count === undefined
   if (manual) snap.disabled = true
   if (!manual) tell('检测到 '+count+' 人，正在保存抓拍…')
   try {
-    const result = await upload(run,image,manual?'manual':'detector',count)
+    const result = await upload(run,image,manual?'manual':'detector',count,observed,captured)
     if (current !== run) return
     if (result) saved(run,result,manual)
   } catch (e) {
@@ -206,10 +317,11 @@ async function capture(run, image, count) {
 }
 
 async function share(run) {
-  let failures = 0
+  let failures = 0, shared = 0
   const thumbnail = canvas(0,0)
   while (current === run) {
-    if (valid(run) && preview.checked && readable()) {
+    if (valid(run) && preview.checked && freshFrame(run) && run.frames!==shared) {
+      shared=run.frames
       try {
         await upload(run,frame(640,thumbnail),'stream')
         failures = 0
@@ -224,19 +336,44 @@ async function share(run) {
   }
 }
 
-function request(worker, data, timeout) {
-  return new Promise((resolve,reject)=>{
-    const timer = setTimeout(()=>reject(Error('推理超时')),timeout)
-    worker.onmessage = ({data})=>{
-      clearTimeout(timer)
-      data.error ? reject(Error('推理失败')) : resolve(data)
+function interrupt(run){
+  run.presence.interrupt()
+  run.tracker?.interrupt()
+}
+
+function trackSample(run,draw,image,scale,sample){
+  const {visible,alerts,lost,points,overflow,events,groups}=run.tracker.observe(sample)
+  if(run.tracker.behavior){
+    draw.strokeStyle='#ffd281'
+    draw.setLineDash([9/scale,5/scale])
+    for(const rule of profile.rules){
+      const [x,y,u,v]=rule.line||rule.zone
+      if(rule.zone)draw.strokeRect(x*image.width,y*image.height,(u-x)*image.width,(v-y)*image.height)
+      else{
+        draw.beginPath()
+        draw.moveTo(x*image.width,y*image.height)
+        draw.lineTo(u*image.width,v*image.height)
+        draw.stroke()
+      }
     }
-    worker.onerror = () => {
-      clearTimeout(timer)
-      reject(Error('识别模块加载失败'))
-    }
-    if (data) worker.postMessage(data,[data])
-  })
+    draw.setLineDash([])
+  }
+  draw.strokeStyle=draw.fillStyle='#73e6c7'
+  draw.font='bold '+Math.round(17/scale)+'px system-ui'
+  const labels=[...groups]
+  for(const {id,box,elapsed,alerted} of visible){
+    const [l,t,r,b]=box
+    draw.strokeRect(l*image.width,t*image.height,(r-l)*image.width,(b-t)*image.height)
+    draw.fillText('#'+id,l*image.width,Math.max(20/scale,t*image.height-5/scale))
+    labels.push('#'+id+(alerted?' 已触发':' '+(elapsed/1000).toFixed(1)+' 秒'))
+  }
+  if(overflow)labels.push('跟踪容量已满，可能漏报')
+  stats.textContent=[...labels,...lost.map(id=>'#'+id+' 暂时丢失')].join(' · ')||'未检测到范围内人员'
+  for(const {track,behavior} of [...events,...alerts.map(track=>({track}))]){
+    if(behavior?.crowd&&profile.behavior_frame)behavior.frame=[sample.width,sample.height]
+    const observed=observation(randomID(),points,track&&{session_id:run.session,...track},behavior)
+    capture(run,image,points.length,observed,run.lastSample)
+  }
 }
 
 async function watch(run) {
@@ -247,22 +384,31 @@ async function watch(run) {
   const draw = overlay.getContext('2d')
   state.textContent = '加载本地模型'
   try {
-    run.worker = new Worker('/vision/worker.mjs',{type:'module'})
-    await request(run.worker,null,60000)
-    let lastTime = -1, lastFrame = performance.now()
+    run.detector=new LocalDetector()
+    await run.detector.start()
+    run.loading=false
+    run.readyAt=Date.now()
+    let sampled = 0, lastFrame = performance.now()
     while (current === run) {
-      if (!valid(run) || !readable() || video.currentTime === lastTime) {
+      if (!valid(run) || !freshFrame(run) || run.frames === sampled) {
         if (valid(run) && performance.now()-lastFrame > 3000) {
           state.textContent = '画面中断'
           stats.textContent = '等待新画面'
           timing.textContent = ''
           draw.clearRect(0,0,overlay.width,overlay.height)
-          run.presence.interrupt()
+          interrupt(run)
         }
-        await sleep(200)
+        await sleep(run.fps>2?20:200)
         continue
       }
-      lastTime = video.currentTime
+      sampled = run.frames
+      run.lastSample=run.lastFrame
+      const ms=run.frameTime,width=video.videoWidth,height=video.videoHeight
+      const expected=run.tracker?.behavior&&profile.behavior_frame
+      if(expected&&(expected[0]!==width||expected[1]!==height)){
+        run.frameError='画幅 '+width+' × '+height+' 与标定 '+expected.join(' × ')+' 不符'
+        throw Error(run.frameError)
+      }
       lastFrame = performance.now()
       const revision = run.revision
       const image = frame(1280,source)
@@ -272,17 +418,17 @@ async function watch(run) {
       ctx.fillRect(0,0,640,640)
       ctx.drawImage(image,dx,dy,image.width*scale,image.height*scale)
       const pixels = ctx.getImageData(0,0,640,640).data.buffer
-      const {boxes} = await request(run.worker,pixels,15000)
+      const {boxes,weak}=await run.detector.detect(pixels)
       if (!valid(run) || run.revision !== revision) continue
       const elapsed = performance.now()-lastFrame
       if (overlay.width !== image.width) overlay.width = image.width
       if (overlay.height !== image.height) overlay.height = image.height
       draw.clearRect(0,0,overlay.width,overlay.height)
-      if (elapsed > 3000) {
-        run.presence.interrupt()
+      if (elapsed > 3000 || (run.tracker && performance.now()-ms>3000)) {
+        interrupt(run)
         state.textContent = '识别延迟过高'
         stats.textContent = '已跳过过期画面'
-        timing.textContent = '单帧耗时超过 3 秒，请降低设备负载'
+        timing.textContent = '画面延迟超过 3 秒，请降低设备负载'
         await sleep(500)
         continue
       }
@@ -294,17 +440,26 @@ async function watch(run) {
         draw.strokeRect(left*image.width,top*image.height,(right-left)*image.width,(bottom-top)*image.height)
         draw.setLineDash([])
       }
-      let count = 0
+      run.lastResult=Date.now()
+      state.textContent = '本机识别中'
+      timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
+      if(run.tracker){
+        if(run.tracker.behavior)timing.textContent+=' · '+width+' × '+height
+        const interval=ms-run.tracker.ms
+        if(interval>0&&interval<=3000)timing.textContent+=' · 采样间隔 '+interval+' 毫秒'
+        trackSample(run,draw,image,scale,{seq:sampled,ms,width,height,boxes:[...boxes,...weak],dx,dy})
+        await sleep(restMs(performance.now()-lastFrame,run.eco,run.fps))
+        continue
+      }
+      const points=[]
       for (const b of boxes) {
         const inside = inZone(b,run.zone,dx,dy)
-        if (inside) count++
+        if (inside) points.push(footPoint(b,dx,dy))
         draw.strokeStyle = inside?'#73e6c7':'#93a4af'
         draw.strokeRect((b.x-dx)/scale,(b.y-dy)/scale,b.w/scale,b.h/scale)
       }
+      const count=points.length
       const trigger = run.presence.observe(count,lastFrame)
-      run.lastResult=performance.now()
-      state.textContent = '本机识别中'
-      timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       const p = run.presence
       if (count) {
         const remaining = Math.ceil((p.dwellMs-(lastFrame-p.since))/1000)
@@ -313,25 +468,42 @@ async function watch(run) {
       } else {
         stats.textContent = p.occupied?'正在确认离场':boxes.length?'人员在区域外':'未检测到人员'
       }
-      if (trigger) capture(run,image,count)
+      if(trigger){
+        run.episode=randomID()
+        run.began=Date.now()
+        run.followUntil=0
+        run.high=count
+        run.additional=0
+      }
+      // Only an explicit server merge window enables follow-up evidence.
+      // Limit growth bursts and never associate positions across frames.
+      const growth=p.occupied && count>run.high && Date.now()<run.followUntil && run.additional<4
+      if(trigger||growth){
+        if(growth){run.high=count;run.additional++}
+        capture(run,image,count,observation(run.episode,points))
+      }
       await sleep(restMs(performance.now()-lastFrame,run.eco))
     }
   } catch (e) {
     if (current !== run) return
     run.failed=true
+    interrupt(run)
     timing.textContent = ''
-    run.worker?.terminate()
+    run.detector?.close()
     overlay.width = 0
     state.textContent = '自动识别不可用'
-    stats.textContent = '仅可手动抓拍'
-    tell(e.message+'。请停止后重试，或检查浏览器 WebAssembly 支持。',true)
+    stats.textContent = (run.frameError?run.frameError+'，':'')+'仅可手动抓拍'
+    tell(run.frameError?'请停止采集，核对机位、方向和分辨率后重新启动。':
+      e.message+'。请停止后重试，或检查浏览器 WebAssembly 支持。',true)
   }
 }
 
 function stop() {
   const run = current
   current = null
-  run?.worker?.terminate()
+  if(run?.callback!=null)video.cancelVideoFrameCallback(run.callback)
+  clearInterval(run?.poll)
+  run?.detector?.close()
   run?.stream?.getTracks().forEach(t=>t.stop())
   run?.requests.forEach(r=>r.abort())
   video.srcObject = null
@@ -353,27 +525,42 @@ start.onclick = async () => {
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
   const bounds = readZone()
   if (bounds === false) return tell('预警范围无效，请检查四个边界。',true)
-  const run = current = {saved:0,requests:new Set(),zone:bounds,revision:0,
+  disconnected=null
+  const run = current = {id:Date.now(),saved:0,lastResult:0,lastFrame:0,frames:0,loading:auto.checked,
+    waitingSince:Date.now(),requests:new Set(),zone:bounds,revision:0,
     presence:new Presence(strict.checked,Number(dwell.value)*1000),eco:auto.checked && eco.checked}
+  if(auto.checked&&tracking.checked){
+    run.tracker=new Tracker({strict:strict.checked,dwellMs:Number(dwell.value)*1000,zone:bounds,
+      behavior:usesBehavior()?new Behavior(profile):null})
+    run.session=randomID()
+    run.fps=eco.checked?1:Number(rate.value)
+  }
+  el('detail').textContent = '本次自动抓拍 0 张'
   lockRules(true)
   start.classList.add('on')
   start.textContent = '停止'
   state.textContent = '请求摄像头权限'
   try {
+    const [width,height]=(usesBehavior()&&profile.behavior_frame)||[1280,720]
     const stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{
-      facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}
+      facingMode:{ideal:'environment'},width:{ideal:width},height:{ideal:height}
     }})
     if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
     run.stream = stream
     stream.getVideoTracks()[0].onended = ()=>{
-      if (current === run) {stop();tell('摄像头已断开，请重新启动。',true)}
+      if (current !== run) return
+      disconnected={lastFrame:run.lastFrame,lastResult:run.lastResult}
+      stop()
+      state.textContent='画面中断'
+      tell('摄像头已断开，请重新启动。',true)
     }
+    trackFrames(run)
     video.srcObject = stream
     await video.play()
     if (current !== run) return
-    snap.disabled = false
+    run.playing=true
+    snap.disabled = !run.frames
     el('idle').hidden = true
-    el('detail').textContent = '本次自动抓拍 0 张'
     state.textContent = '手动模式'
     stats.textContent = auto.checked?'准备识别':'相机已开启'
     tell(auto.checked?'仅在前台自动识别，首次加载模型可能稍慢。':'手动模式已开启，不自动预警。')
@@ -392,26 +579,54 @@ function describe() {
   const count = strict.checked?'三':'两'
   const scope = zone.value==='all'?'画面':'区域'
   const wait = dwell.value==='0'?'':'且停留满 '+dwell.value+' 秒'
-  const rate = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
+  el('rateRow').hidden=!tracking.checked||eco.checked
+  el('behaviorRow').hidden=!profile||!tracking.checked
+  zone.parentElement.hidden=dwell.parentElement.hidden=!!usesBehavior()
+  if(usesBehavior()){
+    const names={dwell:'入区停留',loiter:'疑似徘徊',crowd:'区域聚集',cross:'越线'}
+    const rules=profile.rules.map(r=>{
+      if(r.line)return r.direction==='both'?'双向越线':'逆行（'+(r.direction==='positive'?'负侧到正侧':'正侧到负侧')+'）'
+      return names[r.behavior]+(r.min_people>1?' ≥ '+r.min_people+' 人':'')+' '+(r.hold_ms||0)/1000+' 秒'
+    })
+    const size=profile.behavior_frame?' · '+profile.behavior_frame.join(' × '):' · 未限定画幅'
+    el('rule').textContent='标定 '+profile.calibration+size+'。全画面跟踪，每秒最多 '+(eco.checked?1:rate.value)+' 帧。'+rules.join('、')+'。仅统计可见人员，提醒需人工复核。'
+    return
+  }
+  if(auto.checked&&tracking.checked){
+    el('rule').textContent='每秒最多 '+(eco.checked?1:rate.value)+' 帧。'+scope+'内逐人连续确认'+count+'次'+wait+'后各抓拍一次，附触发前轨迹。编号仅限本次采集。遮挡或交叉可能导致错认、重复或漏报。'
+    return
+  }
+  const frequency = eco.checked?'每秒最多识别一次，预览也降频。':'每秒最多识别两次。'
   el('rule').textContent = auto.checked ?
-    rate+scope+'内连续'+count+'次有人'+wait+'时抓拍，连续空场 5 秒后可再次触发。'+
+    frequency+scope+'内连续'+count+'次有人'+wait+'时抓拍，连续空场 5 秒后可再次触发。'+
     (eco.checked || strict.checked || wait?'短暂经过可能漏报。':'') :
     '仅手动抓拍，不自动识别或预警。'
 }
-auto.onchange = eco.onchange = strict.onchange = describe
+behavior.onchange = tracking.onchange = rate.onchange = auto.onchange = eco.onchange = strict.onchange = describe
 describe()
 preview.onchange = ()=>{network.textContent = preview.checked?'相机开启后将上传预览帧':'关闭时只上传抓拍图片'}
-snap.onclick = ()=>{if (current && valid(current) && readable()) capture(current,frame(1280))}
+snap.onclick = ()=>{
+  if (!current || !valid(current)) return
+  if (!freshFrame(current)) return tell('等待新画面，请稍后再拍。',true)
+  capture(current,frame(1280))
+}
 document.addEventListener('visibilitychange',()=>{
   if (!current) return
   current.revision++
   timing.textContent = ''
-  current.presence.interrupt()
+  interrupt(current)
   overlay.width = 0
   if (document.hidden) state.textContent = '后台暂停'
   else {
-    state.textContent = !auto.checked?'手动模式':stats.textContent==='仅可手动抓拍'?'自动识别不可用':'等待新画面'
+    current.waitingSince=current.readyAt=Date.now()
+    state.textContent = !auto.checked?'手动模式':current.failed?'自动识别不可用':'等待新画面'
     video.play().catch(()=>tell('请停止后重新启动相机。',true))
   }
 })
 window.addEventListener('pagehide',stop)
+
+start.disabled=true
+initialize().catch(()=>{
+  report('待传队列不可用，请检查登录、网络和浏览器存储权限，然后刷新。',0)
+  tell('尚未开启采集，未确认本机可保存照片。',true)
+})

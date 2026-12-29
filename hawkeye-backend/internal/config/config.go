@@ -93,13 +93,35 @@ func SaveConfig() error {
 func UpdateConfig(update func(*models.Config)) error {
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
+	previous := AppConfig
 	update(&AppConfig)
-	return saveConfigUnlocked()
+	if err := saveConfigUnlocked(); err != nil {
+		AppConfig = previous
+		return err
+	}
+	return nil
 }
 
 func saveConfigUnlocked() error {
-	data, _ := json.MarshalIndent(AppConfig, "", "  ")
-	return ioutil.WriteFile(ConfigFile, data, 0644)
+	data, err := json.MarshalIndent(AppConfig, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Keep the existing path usable for installations with a file bind mount.
+	f, err := os.OpenFile(ConfigFile, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err = f.Chmod(0600); err == nil {
+		err = f.Truncate(0)
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func getEnvOrDefault(key, fallback string) string {

@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Run from hawkeye-backend. Only preinstalled dependencies, no service manager.
+set -euo pipefail
+umask 077
+test "$(uname -s)" = Darwin
+demo=0
+studio=0
+if [[ $# == 1 && $1 == --demo ]]; then
+  demo=1
+elif [[ $# == 1 && $1 == --rules ]]; then
+  if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
+  studio=1
+elif [[ $# != 0 ]]; then
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules]' >&2
+  exit 2
+fi
+src="$(pwd -P)"
+test -f "$src/tests/service-suite.sh"
+base=${MYSQL_HOME_TEST:-/opt/homebrew/opt/mysql@8.4}
+export CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+test -x "$CHROME_BIN" && test -x "$base/bin/mysqld" && test -x "$base/bin/mysqldump" || exit 1
+if ((!studio)); then node -e 'require("playwright-core")'; fi
+if lsof -nP -iTCP:18081 -iTCP:18443 -sTCP:LISTEN; then echo "Test ports in use"; exit 1; fi
+work=$(mktemp -d /private/tmp/hk-suite.XXXXXXXX)
+server="" db="" monitor=""
+cleanup() {
+  for pid in "$monitor" "$server" "$db"; do
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+  done
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'echo "Acceptance command failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
+trap 'exit 130' INT TERM
+unset AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL HAWKEYE_BENCH_FPS
+unset HAWKEYE_DSN HAWKEYE_MOBILE_ADDR HAWKEYE_MOBILE_CERT HAWKEYE_MOBILE_KEY
+unset HAWKEYE_MAC_FIXTURE PYTHONOPTIMIZE HAWKEYE_CAPTURE_MODE HAWKEYE_DISABLE_SHARED_KEY HAWKEYE_VERIFY_SIM HAWKEYE_CLIP_SIM HAWKEYE_RULE_SIM TEST_SCREENSHOT
+export TMPDIR="$work" GOTMPDIR="$work" GOCACHE="$work/go" GOPROXY=off NO_PROXY=127.0.0.1,localhost
+export UPLOAD_RETENTION_DAYS=30
+export HAWKEYE_ADDR=127.0.0.1:18081 HAWKEYE_AI_MODE=off HAWKEYE_ARMED_HOURS=always DING_WEBHOOK=""
+if ((demo)); then
+  echo 'Mac 模拟验收 · 预检与固定样本对照'
+  node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
+  go test -mod=vendor -count=1 ./...
+  go vet -mod=vendor ./...
+  node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
+  node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
+  for batch in comparison gaps weak-association crossing; do
+    node "tests/$batch.mjs"
+  done
+fi
+go build -mod=vendor -o "$work/hawkeye" ./cmd/server
+if ((!studio)); then
+  go build -mod=vendor -o "$work/relay" ./cmd/relay
+  go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
+fi
+cd "$work"
+"$base/bin/mysqld" --no-defaults --initialize-insecure --basedir="$base" --datadir="$work/db" >init.log 2>&1
+"$base/bin/mysqld" --no-defaults --basedir="$base" --datadir="$work/db" --socket="$work/sql.sock" \
+  --pid-file="$work/database.pid" --tmpdir="$work" --skip-networking --mysqlx=OFF --log-error="$work/db.log" &
+db=$!
+mysql_local(){ "$base/bin/mysql" --no-defaults --protocol=socket -uroot --socket="$work/sql.sock" "$@"; }
+query(){ mysql_local -Nse "$1" stage_ci; }
+for i in {1..40}; do if mysql_local -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep 1; done
+mysql_local -e 'CREATE DATABASE stage_ci; CREATE DATABASE hk_test_delivery; CREATE DATABASE hk_test_restored'
+export ADMIN_USER=testadmin
+ADMIN_PASS=$(openssl rand -hex 24)
+DEVICE_KEY=$(openssl rand -hex 24)
+export ADMIN_PASS DEVICE_KEY
+if ((studio)); then
+  export HAWKEYE_RULE_SIM=1 HAWKEYE_ACCESS_CONTROL=1
+  export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
+  ./hawkeye >server.log 2>&1 &
+  server=$!
+  curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+  kill -0 "$server"
+  printf 'Chrome 无痕窗口打开 http://127.0.0.1:18081/login ，登录后访问 http://127.0.0.1:18081/rules\n本轮账号 %s  临时密码 %s\n' "$ADMIN_USER" "$ADMIN_PASS"
+  read -r -p '按回车结束演示并清理临时库和版本。' || true
+  exit 0
+fi
+if ((demo)); then
+  echo '[1/6] 五帧合成回放与人工复核'
+  mysql_local -e 'CREATE DATABASE hk_test_demo'
+  export HAWKEYE_DSN="root@unix($work/sql.sock)/hk_test_demo?parseTime=true&loc=UTC"
+  mkdir demo
+  cd demo
+  ../hawkeye >server.log 2>&1 &
+  server=$!
+  curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+  kill -0 "$server"
+  node "$src/tests/demo-replay.cjs"
+  kill "$server"; wait "$server"; server=""
+  cd "$work"
+  echo '[2/6] 数据库竞态、断网补传与回执核对'
+fi
+export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
+(cd "$src"; HAWKEYE_TEST_DSN="root@unix($work/sql.sock)/hk_test_delivery?parseTime=true&loc=UTC" \
+  go test -mod=vendor -race -count=1 ./...)
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -keyout key.pem -out cert.pem \
+  -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -addext extendedKeyUsage=serverAuth
+SPKI=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)
+export SPKI
+restore_check() {
+  if ((demo)); then echo '[3/6] 备份恢复、强制重启与任务核对'; fi
+  # Quiescent snapshot, restored into a separate database and working directory.
+  mkdir restored
+  "$base/bin/mysqldump" --no-defaults -uroot --socket="$work/sql.sock" --single-transaction --hex-blob \
+    --set-gtid-purged=OFF stage_ci > snapshot.sql
+  mysql_local hk_test_restored < snapshot.sql
+  cp -R uploads restored/
+  cp config.json restored/
+  cd restored
+  HAWKEYE_MOBILE_ADDR="" HAWKEYE_MOBILE_CERT="" HAWKEYE_MOBILE_KEY="" \
+    HAWKEYE_DSN="root@unix($work/sql.sock)/hk_test_restored?parseTime=true&loc=UTC" ../hawkeye >server.log 2>&1 &
+  server=$!
+  curl --noproxy '*' --retry 8 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
+  kill -0 "$server"
+  python3 -B "$src/tests/restored.py"
+  kill "$server"; wait "$server"; server=""
+  cd "$work"
+  for table in events event_history event_tasks mobile_receipts capture_receipts; do
+    for schema in stage_ci hk_test_restored; do
+      "$base/bin/mysqldump" --no-defaults -uroot --socket="$work/sql.sock" --no-create-info --compact \
+        --skip-comments --hex-blob --order-by-primary --set-gtid-purged=OFF "$schema" "$table" >"$schema.rows"
+    done
+    cmp stage_ci.rows hk_test_restored.rows
+  done
+  echo "Restore: event, history, task and receipt rows match"
+}
+# Sample only the supervised test servers. ps reports RSS in KiB.
+sample_resources() {
+  while true; do
+    ps -axo pid=,ppid=,rss=,%cpu=,comm= | awk -v parent="$$" -v t="$SECONDS" '$2 == parent && $5 ~ /(^|\/)hawkeye$/ { print t,$1,$3,$4 }'
+    sleep 2
+  done
+}
+sample_resources >resources &
+monitor=$!
+export HAWKEYE_MAC_FIXTURE=1 HAWKEYE_TEST_DISCONNECT=1
+. "$src/tests/service-suite.sh"
+if ((demo)); then echo '[6/6] 关闭云分析后的现场预警与时延'; fi
+node "$src/tests/latency.cjs"
+test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
+test "$(query 'SELECT COUNT(*) FROM event_history h LEFT JOIN events e ON h.event_id=e.id WHERE e.id IS NULL')" = 0
+test "$(query 'SELECT COUNT(*) FROM event_tasks t LEFT JOIN events e ON t.event_id=e.id WHERE e.id IS NULL')" = 0
+echo "Final event count $(query 'SELECT COUNT(*) FROM events'), orphan history and tasks 0"
+kill "$monitor"; wait "$monitor" || true; monitor=""
+awk '{if (!n++) start=$1; if ($3>rss) rss=$3; if ($4>cpu) cpu=$4; if(n%15==1) print "t(s), RSS(KiB), CPU(%)", $1,$3,$4}
+     END {if(!n) exit 1; print "Server samples, span(s), peak RSS(KiB), peak CPU(%)", n,$1-start,rss,cpu}' resources
+if ((demo)); then echo 'Mac 模拟验收 PASS · Windows Edge 启动修复待复验，真实采集和连续 24 小时运行待验'; fi

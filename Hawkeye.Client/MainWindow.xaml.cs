@@ -20,13 +20,17 @@ public partial class MainWindow : System.Windows.Window
     private VideoCapture? _capture;
     private Mat? _latestFrame;
     private CancellationTokenSource? _captureCts;
-    private CancellationTokenSource? _uploadCts;
+    private CancellationTokenSource? _deliveryCts;
+    private Task _delivery = Task.CompletedTask;
+    private EvidenceOutbox? _outbox;
+    private long _lastFrameMs;
+    private long _lastInferenceMs;
+    private volatile string _state = "idle";
     private Task? _captureTask;
     private bool _isRunning;
     private DateTime _lastCaptureTime = DateTime.MinValue;
     private int _snapshotCount;
-    private int _uploadSuccessCount;
-    private int _uploadFailCount;
+    private int _notSaved;
 
     public MainWindow()
     {
@@ -49,6 +53,7 @@ public partial class MainWindow : System.Windows.Window
         }
 
         UpdateButtons();
+        ConfigureDelivery();
     }
 
     private void LoadSettingsToUi()
@@ -56,6 +61,7 @@ public partial class MainWindow : System.Windows.Window
         TxtServerUrl.Text = _settings.ServerUrl;
         TxtDeviceId.Text = _settings.DeviceId;
         TxtDeviceKey.Password = _settings.DeviceKey;
+        ChkReliable.IsChecked = _settings.ReliableUploads;
         TxtConfidence.Text = _settings.Confidence.ToString("0.00", CultureInfo.InvariantCulture);
         TxtFrameInterval.Text = _settings.DetectionFrameInterval.ToString(CultureInfo.InvariantCulture);
         TxtCaptureInterval.Text = _settings.CaptureIntervalSeconds.ToString(CultureInfo.InvariantCulture);
@@ -73,7 +79,12 @@ public partial class MainWindow : System.Windows.Window
             DetectionFrameInterval = ParseInt(TxtFrameInterval.Text, _settings.DetectionFrameInterval),
             CaptureIntervalSeconds = ParseInt(TxtCaptureInterval.Text, _settings.CaptureIntervalSeconds),
             CameraIndex = ParseInt(TxtCameraIndex.Text, _settings.CameraIndex),
-            UploadTimeoutSeconds = _settings.UploadTimeoutSeconds
+            UploadTimeoutSeconds = _settings.UploadTimeoutSeconds,
+            ReliableUploads = ChkReliable.IsChecked == true,
+            QueueMaxItems = _settings.QueueMaxItems,
+            QueueMaxMiB = _settings.QueueMaxMiB,
+            QueueMaxHours = _settings.QueueMaxHours,
+            QueueReserveMiB = _settings.QueueReserveMiB
         };
         settings.Normalize();
         return settings;
@@ -87,10 +98,7 @@ public partial class MainWindow : System.Windows.Window
 
     private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
     {
-        _settings = ReadSettingsFromUi();
-        _settingsStore.Save(_settings);
-        LoadSettingsToUi();
-        TxtRuntimeStatus.Text = "配置已保存";
+        if (ApplySettings()) TxtRuntimeStatus.Text = "配置已保存";
     }
 
     private void BtnCamera_Click(object sender, RoutedEventArgs e)
@@ -128,10 +136,7 @@ public partial class MainWindow : System.Windows.Window
             return;
         }
 
-        _settings = ReadSettingsFromUi();
-        _settingsStore.Save(_settings);
-        LoadSettingsToUi();
-
+        if (!ApplySettings()) return;
         try
         {
             var capture = useFile
@@ -147,17 +152,19 @@ public partial class MainWindow : System.Windows.Window
 
             _capture = capture;
             _captureCts = new CancellationTokenSource();
-            _uploadCts = new CancellationTokenSource();
+            _state = "active";
+            Interlocked.Exchange(ref _lastFrameMs, 0);
+            Interlocked.Exchange(ref _lastInferenceMs, 0);
             _isRunning = true;
             _lastCaptureTime = DateTime.MinValue;
 
             TxtRuntimeStatus.Text = useFile ? "视频演示运行中" : "摄像头运行中";
-            TxtUploadStatus.Text = "上传：待机";
             TxtDetectionStatus.Text = "检测：等待画面";
             UpdateButtons();
 
-            var runSettings = ReadSettingsFromUi();
-            _captureTask = Task.Run(() => CaptureLoopAsync(capture, runSettings, _captureCts.Token));
+            var runSettings = _settings;
+            var token = _captureCts.Token;
+            _captureTask = Task.Run(() => CaptureLoopAsync(capture, runSettings, useFile, token));
         }
         catch (Exception ex)
         {
@@ -177,7 +184,6 @@ public partial class MainWindow : System.Windows.Window
 
         _isRunning = false;
         _captureCts?.Cancel();
-        _uploadCts?.Cancel();
 
         var task = _captureTask;
         if (task != null)
@@ -194,8 +200,6 @@ public partial class MainWindow : System.Windows.Window
         _captureTask = null;
         _captureCts?.Dispose();
         _captureCts = null;
-        _uploadCts?.Dispose();
-        _uploadCts = null;
         CameraView.Source = null;
         lock (_latestFrameLock)
         {
@@ -206,11 +210,9 @@ public partial class MainWindow : System.Windows.Window
         UpdateButtons();
     }
 
-    private async Task CaptureLoopAsync(VideoCapture capture, ClientSettings settings, CancellationToken token)
+    private async Task CaptureLoopAsync(VideoCapture capture, ClientSettings settings, bool useFile, CancellationToken token)
     {
-        var snapshotFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Snapshots");
-        Directory.CreateDirectory(snapshotFolder);
-
+        string? sourceError = null;
         using var frame = new Mat();
         var frameCount = 0L;
         var lastResults = new List<DetectionResult>();
@@ -221,9 +223,12 @@ public partial class MainWindow : System.Windows.Window
             {
                 if (!capture.Read(frame) || frame.Empty())
                 {
+                    if (!useFile) sourceError = "摄像头采集中断，请检查设备后重启采集";
                     break;
                 }
 
+                var capturedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Interlocked.Exchange(ref _lastFrameMs, capturedMs);
                 frameCount++;
                 StoreLatestFrame(frame);
                 var personCount = 0;
@@ -236,14 +241,17 @@ public partial class MainWindow : System.Windows.Window
                     {
                         lastResults = _detector.Detect(frame, settings.Confidence);
                         freshDetection = true;
+                        Interlocked.Exchange(ref _lastInferenceMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        _state = "active";
                     }
-                    catch (Exception ex)
+                    catch (Exception)
                     {
+                        _state = "degraded";
                         lastResults.Clear();
-                        await Dispatcher.InvokeAsync(() => TxtDetectionStatus.Text = $"检测：失败 - {ex.Message}");
                     }
                 }
 
+                if (_detector?.IsReady != true) _state = "degraded";
                 foreach (var item in lastResults)
                 {
                     if (!string.Equals(item.Label, "person", StringComparison.OrdinalIgnoreCase))
@@ -257,32 +265,29 @@ public partial class MainWindow : System.Windows.Window
 
                 if (freshDetection && personCount > 0 && DateTime.Now - _lastCaptureTime > TimeSpan.FromSeconds(settings.CaptureIntervalSeconds))
                 {
-                    var fileName = $"Evidence_{DateTime.Now:yyyyMMdd_HHmmss_fff}.jpg";
-                    var fullPath = Path.Combine(snapshotFolder, fileName);
-
-                    frame.SaveImage(fullPath);
                     _lastCaptureTime = DateTime.Now;
-                    _snapshotCount++;
-                    snapshotTaken = true;
-
-                    var uploadToken = _uploadCts?.Token ?? CancellationToken.None;
-                    _ = UploadSnapshotAsync(fullPath, settings, uploadToken, personCount);
+                    snapshotTaken = await QueueSnapshotAsync(frame, settings, capturedMs, personCount, token);
                 }
 
                 DrawOverlay(frame, personCount, snapshotTaken);
                 await Dispatcher.InvokeAsync(() =>
                 {
                     CameraView.Source = frame.ToWriteableBitmap();
-                    TxtDetectionStatus.Text = $"检测：person={personCount} frame={frameCount}";
-                    TxtSnapshotStatus.Text = $"抓拍：{_snapshotCount}";
+                    TxtDetectionStatus.Text = _state == "degraded" ? "检测不可用，请检查模型" :
+                        _lastInferenceMs == 0 ? "等待首次推理" : $"检测：person={personCount} frame={frameCount}";
                     BtnTestUpload.IsEnabled = true;
                 });
 
                 await Task.Delay(1, token);
             }
         }
+        catch (OpenCVException)
+        {
+            sourceError = "视频源读取失败，请检查设备后重启采集";
+        }
         finally
         {
+            _state = sourceError != null && !token.IsCancellationRequested ? "stalled" : "idle";
             capture.Release();
             capture.Dispose();
             await Dispatcher.InvokeAsync(() =>
@@ -293,30 +298,167 @@ public partial class MainWindow : System.Windows.Window
                 }
 
                 _isRunning = false;
-                TxtRuntimeStatus.Text = token.IsCancellationRequested ? "已停止" : "视频源已结束";
+                TxtRuntimeStatus.Text = token.IsCancellationRequested ? "已停止" : sourceError ?? "视频源已结束";
+                TxtDetectionStatus.Text = _state == "stalled" ? "检测中断" : "检测停止";
                 UpdateButtons();
             });
         }
     }
 
-    private async Task UploadSnapshotAsync(string filePath, ClientSettings settings, CancellationToken token, int? personCount = null)
+    private bool ApplySettings()
     {
-        await Dispatcher.InvokeAsync(() => TxtUploadStatus.Text = $"上传：{Path.GetFileName(filePath)}");
-
-        var result = await _uploadService.UploadAsync(filePath, settings, token, personCount);
-        if (result.Success)
+        var next = ReadSettingsFromUi();
+        try
         {
-            _uploadSuccessCount++;
+            _settingsStore.Save(next);
         }
-        else
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _uploadFailCount++;
+            TxtRuntimeStatus.Text = "无法保存配置，请检查目录权限与磁盘空间";
+            return false;
         }
+        if (next.DeviceId != _settings.DeviceId || next.ServerUrl != _settings.ServerUrl ||
+            next.DeviceKey != _settings.DeviceKey)
+        {
+            Interlocked.Exchange(ref _lastFrameMs, 0);
+            Interlocked.Exchange(ref _lastInferenceMs, 0);
+            _state = "idle";
+        }
+        _settings = next;
+        LoadSettingsToUi();
+        ConfigureDelivery();
+        return true;
+    }
 
+    private void ConfigureDelivery()
+    {
+        _deliveryCts?.Cancel();
+        _deliveryCts?.Dispose();
+        _deliveryCts = new CancellationTokenSource();
+        var token = _deliveryCts.Token;
+        var settings = _settings;
+        _outbox = null;
+        TxtQueueStatus.Text = "";
+        TxtHealth.Text = "";
+        if (!settings.ReliableUploads)
+        {
+            TxtUploadStatus.Text = "兼容模式，未自动补传，原队列保留";
+            return;
+        }
+        try
+        {
+            var queue = new EvidenceOutbox(settings, _uploadService);
+            _outbox = queue;
+            TxtUploadStatus.Text = "可靠补传已启用";
+            _delivery = Task.WhenAll(
+                Task.Run(() => DeliverAsync(queue, token)),
+                Task.Run(() => MonitorAsync(queue, settings, token)));
+        }
+        catch (InvalidOperationException ex) { TxtUploadStatus.Text = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TxtUploadStatus.Text = "无法打开待传队列，请检查本机存储";
+        }
+    }
+
+    private async Task DeliverAsync(EvidenceOutbox queue, CancellationToken token)
+    {
+        void Report(string message) => Dispatcher.InvokeAsync(() =>
+        {
+            if (!token.IsCancellationRequested) TxtUploadStatus.Text = message;
+        });
+        while (!token.IsCancellationRequested)
+        {
+            try { await queue.DrainAsync(Report, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Report("队列被占用或存储异常，请检查目录权限与剩余空间");
+            }
+            await Task.Delay(1000, token);
+        }
+    }
+
+    private async Task MonitorAsync(EvidenceOutbox queue, ClientSettings settings, CancellationToken token)
+    {
+        var heartbeatAt = DateTimeOffset.MinValue;
+        var heartbeatOk = false;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                var status = queue.Status();
+                var now = DateTimeOffset.UtcNow;
+                var frame = Interlocked.Read(ref _lastFrameMs);
+                var inference = Interlocked.Read(ref _lastInferenceMs);
+                var state = _state;
+                if (state is "active" or "degraded" && frame > 0 && now.ToUnixTimeMilliseconds() - frame > 10000)
+                    state = "stalled";
+                if (now >= heartbeatAt)
+                {
+                    heartbeatOk = await _uploadService.HeartbeatAsync(settings, state, frame, inference, status, token);
+                    heartbeatAt = now.AddSeconds(10);
+                }
+                var oldest = status.OldestMs > 0 ? $"，最早 {LocalTime(status.OldestMs)}" : "";
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    TxtQueueStatus.Text = $"待上传 {status.Pending}，需处理 {status.Held}{oldest}" +
+                        (status.PauseReason == null ? "" : $"，已暂停：{status.PauseReason}");
+                    TxtHealth.Text = $"{(heartbeatOk ? "心跳正常" : "心跳未确认")}，磁盘余量 {status.FreeBytes >> 20} MiB" +
+                        $"\n最近画面 {LocalTime(frame)}，推理成功 {LocalTime(inference)}";
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                await Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) TxtHealth.Text = "队列状态不可用"; });
+            }
+            await Task.Delay(1000, token);
+        }
+    }
+
+    private static string LocalTime(long ms) => ms is > 0 and <= 253402300799999
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("MM-dd HH:mm:ss") : "无";
+
+    private async Task<bool> QueueSnapshotAsync(Mat frame, ClientSettings settings, long capturedMs,
+        int? count, CancellationToken token)
+    {
+        var queue = _outbox;
+        var saved = false;
+        string message;
+        try
+        {
+            var image = frame.ToBytes(".jpg");
+            if (settings.ReliableUploads)
+            {
+                if (queue == null) throw new InvalidOperationException("待传队列不可用，请先核对配置");
+                queue.Enqueue(image, capturedMs, count);
+                saved = true;
+                message = "抓拍已入队，等待服务端确认";
+            }
+            else
+            {
+                var folder = Path.Combine(AppContext.BaseDirectory, "Snapshots");
+                Directory.CreateDirectory(folder);
+                var name = $"{(count.HasValue ? "Evidence" : "Manual")}_{capturedMs}_{Guid.NewGuid():N}.jpg";
+                await File.WriteAllBytesAsync(Path.Combine(folder, name), image, token);
+                saved = true;
+                var result = await _uploadService.SendAsync(settings, new Evidence("", capturedMs, count, image), token);
+                message = result.Message;
+            }
+        }
+        catch (InvalidOperationException ex) { message = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OpenCVException)
+        {
+            message = "抓拍写入失败，请检查图像和磁盘空间";
+        }
         await Dispatcher.InvokeAsync(() =>
         {
-            TxtUploadStatus.Text = $"上传：成功 {_uploadSuccessCount} / 失败 {_uploadFailCount}；{result.Message}";
+            if (saved) _snapshotCount++; else _notSaved++;
+            TxtSnapshotStatus.Text = $"已抓拍 {_snapshotCount}，未保存 {_notSaved}";
+            TxtUploadStatus.Text = message;
         });
+        return saved;
     }
 
     private static void DrawOverlay(Mat frame, int personCount, bool snapshotTaken)
@@ -346,8 +488,9 @@ public partial class MainWindow : System.Windows.Window
         BtnCamera.IsEnabled = !_isRunning;
         BtnVideo.IsEnabled = !_isRunning;
         BtnSaveSettings.IsEnabled = !_isRunning;
-                BtnStop.IsEnabled = _isRunning;
-        BtnTestUpload.IsEnabled = _latestFrame != null;
+        SettingsPanel.IsEnabled = !_isRunning;
+        BtnStop.IsEnabled = _isRunning;
+        BtnTestUpload.IsEnabled = _isRunning && _latestFrame != null;
     }
 
     private void StoreLatestFrame(Mat frame)
@@ -376,20 +519,13 @@ public partial class MainWindow : System.Windows.Window
 
         try
         {
-            _settings = ReadSettingsFromUi();
-            _settingsStore.Save(_settings);
-
-            var snapshotFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Snapshots");
-            Directory.CreateDirectory(snapshotFolder);
-            var fileName = $"Manual_{DateTime.Now:yyyyMMdd_HHmmss_fff}.jpg";
-            var fullPath = Path.Combine(snapshotFolder, fileName);
-            snapshot.SaveImage(fullPath);
-            _snapshotCount++;
-            TxtSnapshotStatus.Text = $"抓拍：{_snapshotCount}";
-
-            using var uploadCts = new CancellationTokenSource();
-            await UploadSnapshotAsync(fullPath, _settings, uploadCts.Token);
+            var capturedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var settings = _settings;
+            var token = _captureCts?.Token ?? CancellationToken.None;
+            BtnTestUpload.IsEnabled = false;
+            await QueueSnapshotAsync(snapshot, settings, capturedMs, null, token);
         }
+        catch (OperationCanceledException) { }
         finally
         {
             snapshot.Dispose();
@@ -398,7 +534,11 @@ public partial class MainWindow : System.Windows.Window
 
     protected override async void OnClosed(EventArgs e)
     {
+        _deliveryCts?.Cancel();
         await StopAsync();
+        try { await _delivery; }
+        catch (OperationCanceledException) { }
+        _deliveryCts?.Dispose();
         base.OnClosed(e);
     }
 }

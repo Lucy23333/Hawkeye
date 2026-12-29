@@ -55,20 +55,51 @@ func retryAnalysis(w http.ResponseWriter, r *http.Request, filename string) {
 	reply(w, models.AnalysisResponse{Response: "已加入分析队列"})
 }
 
-func updateEvent(w http.ResponseWriter, r *http.Request, filename, status, tags string) {
-	if (status != "" && status != "open" && status != "closed") || len([]rune(tags)) > 255 {
+type eventUpdate struct {
+	Filename string `json:"filename"`
+	Status   string `json:"status"`
+	Tags     string `json:"tags"`
+	Verdict  string `json:"verdict"`
+	Expected string `json:"expected_status"`
+	Latest   int64  `json:"expected_latest"`
+	Revision string `json:"expected_revision"`
+}
+
+func (u eventUpdate) valid() bool {
+	if len([]rune(u.Tags)) > 255 || u.Latest < 0 {
+		return false
+	}
+	switch u.Status {
+	case "", "open", "reviewing", "closed":
+	default:
+		return false
+	}
+	if u.Verdict != "" {
+		if u.Status != "closed" {
+			return false
+		}
+		switch u.Verdict {
+		case "confirmed", "false_positive", "uncertain":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func updateEvent(w http.ResponseWriter, r *http.Request, u eventUpdate) {
+	s, ok := getSession(r)
+	if !ok || !s.permits("/api/events/update") {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	if !u.valid() {
 		http.Error(w, "Invalid event update", 400)
 		return
 	}
-	tx, err := database.DB.BeginTx(r.Context(), nil)
-	if err != nil {
-		mobileFail(w)
-		return
-	}
-	defer tx.Rollback()
-	var id int64
-	var old, labels string
-	err = tx.QueryRow("SELECT id,COALESCE(status,'open'),COALESCE(tags,'') FROM events WHERE filename=? FOR UPDATE", filename).Scan(&id, &old, &labels)
+	filter, args := s.scope("device_id")
+	var device string
+	err := database.DB.QueryRowContext(r.Context(), "SELECT COALESCE(device_id,'') FROM events WHERE filename=?"+filter, append([]any{u.Filename}, args...)...).Scan(&device)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -77,14 +108,62 @@ func updateEvent(w http.ResponseWriter, r *http.Request, filename, status, tags 
 		mobileFail(w)
 		return
 	}
-	if status != "" && status != old {
-		err = history(tx, id, "admin", status, 0, "")
+	tx, err := database.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		mobileFail(w)
+		return
 	}
-	if err == nil && tags != "" && tags != labels {
-		err = history(tx, id, "admin", "tagged", 0, "")
+	defer tx.Rollback()
+	if lockDevice(tx, device) != nil {
+		mobileFail(w)
+		return
 	}
-	if err == nil {
-		_, err = tx.Exec("UPDATE events SET status=COALESCE(NULLIF(?,''),status),tags=COALESCE(NULLIF(?,''),tags) WHERE id=?", status, tags, id)
+	var id, incident, seq int64
+	var old, labels string
+	var detail []byte
+	err = tx.QueryRow("SELECT id,"+incidentSQL+",COALESCE(status,'open'),COALESCE(tags,''),rule_detail,"+reviewSeqSQL+" FROM events WHERE filename=? AND BINARY COALESCE(device_id,'')=?"+filter+" FOR UPDATE", append([]any{u.Filename, device}, args...)...).Scan(&id, &incident, &old, &labels, &detail, &seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	members, err := incidentMembers(tx, id, device, incident, detail)
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	if u.Expected != "" && u.Expected != old || u.Latest != 0 && u.Latest != members[len(members)-1] ||
+		u.Revision != "" && u.Revision != reviewRevision(id, old, seq, members) ||
+		old == "closed" && (u.Status == "reviewing" || u.Verdict != "") {
+		http.Error(w, "Refresh before reviewing", 409)
+		return
+	}
+	if u.Status != "" && u.Status != old {
+		who := auditName(s.role(), s.Username)
+		for _, member := range members {
+			if u.Verdict != "" {
+				err = history(tx, member, "review", u.Verdict, 0, who)
+			}
+			if err == nil {
+				err = history(tx, member, s.role(), u.Status, 0, who)
+			}
+			if err == nil {
+				_, err = tx.Exec("UPDATE events SET status=? WHERE id=?", u.Status, member)
+			}
+			if err != nil {
+				mobileFail(w)
+				return
+			}
+		}
+	}
+	if u.Tags != "" && u.Tags != labels {
+		err = history(tx, id, s.role(), "tagged", 0, "")
+		if err == nil {
+			_, err = tx.Exec("UPDATE events SET tags=? WHERE id=?", u.Tags, id)
+		}
 	}
 	if err != nil || tx.Commit() != nil {
 		mobileFail(w)
@@ -109,9 +188,23 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid event", 400)
 		return
 	}
+	s, ok := getSession(r)
+	if !ok || !s.permits("/api/events/history") {
+		http.Error(w, "Forbidden", 403)
+		return
+	}
+	filter, args := s.scope("device_id")
 	var at sql.NullTime
-	var state string
-	err = database.DB.QueryRowContext(r.Context(), "SELECT capture_time,COALESCE(status,'open') FROM events WHERE id=?", id).Scan(&at, &state)
+	var state, filename, device string
+	var detail []byte
+	var incident, seq int64
+	tx, err := database.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow("SELECT capture_time,COALESCE(status,'open'),COALESCE(filename,''),COALESCE(device_id,''),"+incidentSQL+",rule_detail,"+reviewSeqSQL+" FROM events WHERE id=?"+filter, append([]any{id}, args...)...).Scan(&at, &state, &filename, &device, &incident, &detail, &seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -126,7 +219,12 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		received = at.Time.In(models.CstZone).Format(layout)
 	}
 	steps := []step{{Time: received, Kind: "event", State: "received"}}
-	rows, err := database.DB.QueryContext(r.Context(), "SELECT at_sec,kind,state,attempt,reason FROM event_history WHERE event_id=? ORDER BY seq", id)
+	members, err := incidentMembers(tx, id, device, incident, detail)
+	if err != nil {
+		mobileFail(w)
+		return
+	}
+	rows, err := tx.Query("SELECT at_sec,kind,state,attempt,reason FROM event_history WHERE event_id=? ORDER BY seq", id)
 	if err != nil {
 		mobileFail(w)
 		return
@@ -146,7 +244,8 @@ func HistoryHandler(w http.ResponseWriter, r *http.Request) {
 		mobileFail(w)
 		return
 	}
-	reply(w, map[string]any{"id": id, "status": state, "steps": steps})
+	reply(w, map[string]any{"id": id, "status": state, "steps": steps, "filename": filename, "members": members, "rule": readRule(detail),
+		"revision": reviewRevision(id, state, seq, members)})
 }
 
 func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +254,12 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET only", 405)
 		return
 	}
+	s, ok := getSession(r)
+	if !ok {
+		http.Error(w, "Unauthorized", 401)
+		return
+	}
+	filter, scopeArgs := s.scope("device_id")
 	tx, err := database.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		mobileFail(w)
@@ -165,7 +270,7 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 	// Calendar boundaries pass through the same DSN as capture_time.
 	now := time.Now().In(models.CstZone)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, models.CstZone)
-	query := `SELECT COUNT(*),COUNT(IF(is_alert,1,NULL)),COUNT(IF(is_alert AND COALESCE(status,'open')<>'closed',1,NULL)),
+	query := `SELECT COUNT(*),COUNT(DISTINCT IF(is_alert,incident,NULL)),COUNT(DISTINCT IF(is_alert AND COALESCE(status,'open')<>'closed',incident,NULL)),
  COUNT(IF(analysis_status='done',1,NULL)),COUNT(IF(analysis_status='failed',1,NULL))`
 	dest := []any{&total, &alerts, &pending, &processed, &failed}
 	var args []any
@@ -174,21 +279,29 @@ func QueueStatusHandler(w http.ResponseWriter, r *http.Request) {
 	for i := range dates {
 		day := today.AddDate(0, 0, i-6)
 		dates[i] = day.Format("2006-01-02")
-		query += ",COUNT(IF(is_alert AND capture_time>=? AND capture_time<?,1,NULL))"
+		query += ",COUNT(DISTINCT IF(is_alert AND capture_time>=? AND capture_time<?,incident,NULL))"
 		args = append(args, day, day.AddDate(0, 0, 1))
 		dest = append(dest, &counts[i])
 	}
-	query += ` FROM (SELECT capture_time,status,analysis_status,JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AS is_alert FROM events) e`
+	query += ` FROM (SELECT capture_time,status,analysis_status,` + incidentSQL + ` AS incident,JSON_UNQUOTE(JSON_EXTRACT(rule_detail,'$.status'))='alert' AS is_alert FROM events WHERE 1=1` + filter + ") e"
+	args = append(args, scopeArgs...)
 	if tx.QueryRow(query, args...).Scan(dest...) != nil {
 		mobileFail(w)
 		return
 	}
 	err = tx.QueryRow(`SELECT COUNT(IF(state='queued',1,NULL)),COUNT(IF(state='processing',1,NULL)),
- COUNT(IF(kind='notice' AND state='done',1,NULL)),COUNT(IF(kind='notice' AND state='failed',1,NULL)) FROM event_tasks`).Scan(&waiting, &running, &sent, &undelivered)
+ COUNT(IF(kind='notice' AND state='done',1,NULL)),COUNT(IF(kind='notice' AND state='failed',1,NULL)) FROM event_tasks JOIN events ON events.id=event_tasks.event_id WHERE 1=1`+filter, scopeArgs...).Scan(&waiting, &running, &sent, &undelivered)
 	if err != nil || tx.Commit() != nil {
 		mobileFail(w)
 		return
 	}
-	reply(w, map[string]any{"total": total, "alerts": alerts, "pending": pending, "dates": dates, "counts": counts,
-		"length": waiting, "running": running, "processed": processed, "failed": failed, "sent": sent, "undelivered": undelivered})
+	metrics := map[string]any{"database": "ok", "total": total, "alerts": alerts, "pending": pending, "dates": dates, "counts": counts,
+		"length": waiting, "running": running, "processed": processed, "failed": failed, "sent": sent, "undelivered": undelivered}
+	if s.role() != "viewer" {
+		metrics["storage"], metrics["disk_free_bytes"] = storageStatus()
+		if s.role() == "admin" {
+			metrics["legacy_uploads"] = legacyUploads.Load()
+		}
+	}
+	reply(w, metrics)
 }

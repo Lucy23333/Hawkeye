@@ -43,23 +43,43 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await u.waitForFunction(()=>document.querySelector('output').textContent.includes('失败'))
  const second=await bind(u)
  assert.notEqual(first.id,second.id)
- for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing']){
+ for(const path of ['/app','/api/events','/settings','/login','/uploads/test.jpg','/pairing','/clips','/api/clips','/verification','/api/verification']){
   assert.equal(await t.evaluate(async path=>(await fetch(path)).status,path),404)
  }
- const upload=(p,id,key)=>p.evaluate(async({id,key})=>{
+ // A phone with an empty scene must appear before it uploads anything.
+ const beat=(state,length)=>t.evaluate(async({state,length})=>
+   (await fetch('/beat',{method:'POST',headers:{'X-Hawkeye-Mobile':'1','X-Camera-State':state,
+     'X-Last-Frame-Ms':'12000','X-Last-Inference-Ms':'1000','X-Queue-Length':length,
+     'X-Oldest-Ms':length==='0'?'0':'500'}})).status,{state,length})
+ const health=async()=> (await (await a.request.get(admin+'/api/devices')).json()).find(d=>d.id===first.id)?.health
+ assert.equal(await beat('inference_stale','2'),204)
+ const stale=await health()
+ assert.equal(stale.state,'inference_stale')
+ assert.deepEqual([stale.last_frame_ms,stale.last_inference_ms,stale.queue_length,stale.oldest_ms],[12000,1000,2,500])
+ assert.equal(await beat('active','bad'),400)
+ assert.equal((await health()).state,'inference_stale')
+ const list=await (await a.request.get(admin+'/pairing?list=1')).json()
+ assert.equal(list.find(d=>d.id===first.id).state,'inference_stale')
+ assert.equal(await beat('manual','0'),204)
+ const cleared=await health()
+ assert.deepEqual([cleared.state,cleared.queue_length,cleared.oldest_ms],['manual',0,0])
+ console.log('paired phone diagnostics before capture, rejected invalid report and queue drain PASS')
+ const captured=Date.now()
+ const upload=(p,id,key,ms=captured)=>p.evaluate(async({id,key,ms})=>{
     const c=document.createElement('canvas')
     const form=new FormData()
     form.append('image',await new Promise(resolve=>c.toBlob(resolve,'image/jpeg')),'img.jpg')
-    for(const [k,v] of Object.entries({capture_source:'detector',person_count:'1',request_id:key,captured_ms:String(Date.now()),device_id:id}))form.append(k,v)
+    for(const [k,v] of Object.entries({capture_source:'detector',person_count:'1',request_id:key,captured_ms:String(ms),device_id:id}))form.append(k,v)
     const r=await fetch('/upload',{method:'POST',headers:{'X-Hawkeye-Mobile':'1'},body:form})
     return r.ok?await r.json():r.status
- },{id,key})
+ },{id,key,ms})
  const req='a'.repeat(32)
  assert.equal(await upload(t,second.id,req),403)
  const dup=await Promise.all([upload(u,second.id,req),upload(u,second.id,req)])
  assert.equal(dup[0].id,dup[1].id)
  assert.ok(dup.some(x=>x.duplicate)&&dup.some(x=>!x.duplicate))
  assert.equal(dup[0].rule.status,'alert')
+ assert.equal(await upload(u,second.id,req,captured+1),409)
  console.log('two devices, TLS, single-use code, ID guard, restricted routes, concurrent replay OK')
  await t.locator('#auto').uncheck()
  await t.locator('#start').click()
@@ -81,11 +101,26 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await a.reload()
  await a.waitForFunction(()=>document.getElementById('list').textContent.includes('离线'))
  console.log('offline >60s, stale heartbeat detected')
+ const pendingBytes=await t.evaluate(()=>new Promise((resolve,reject)=>{
+   const db=indexedDB.open('hawkeye-'+document.body.dataset.mobile)
+   db.onsuccess=()=>{
+     const records=db.result.transaction('frames').objectStore('frames').getAll()
+     records.onerror=()=>reject(records.error)
+     records.onsuccess=()=>resolve(records.result.reduce((n,row)=>n+row.blob.size,0))
+   }
+ }))
+ const reconnected=performance.now()
+ let retries=0
+ t.on('response',res=>{
+   if(res.url()===mobile+'/upload'&&res.ok())retries++
+ })
  await t.context().setOffline(false)
  await t.reload()
  for(let i=0;i<100 && await count();i++)await t.waitForTimeout(300)
  assert.equal(await count(),0)
- console.log('reloaded, all sent')
+ assert.equal(retries,20)
+ console.log('20 drained in %d ms, queued image blob bytes %s',Math.round(performance.now()-reconnected),
+   pendingBytes||'unavailable')
  await t.locator('#auto').uncheck();await t.locator('#start').click()
  await t.waitForTimeout(11000)
  await a.reload()

@@ -30,6 +30,7 @@ test('reject competing classes and weak boxes, suppress duplicate boxes',()=>{
   data.set([0.8,0.9,0.7,0.49,0.8],4*n)
   data[6*n+4]=0.95
   assert.deepEqual(people({data,dims:[1,84,n]}).map(x=>x.x),[61,230])
+  assert.deepEqual(people({data,dims:[1,84,n]},.2).map(x=>x.x),[61,230,350])
   assert.throws(()=>people({data,dims:[1,n,84]}))
 })
 
@@ -109,5 +110,381 @@ test('24 simulated hours: one event per visit, no accumulation while occupied',(
     }
     assert.equal(samples,eco?86400:172800)
     assert.equal(events,1440)
+  }
+})
+
+import {queueName, receiptAction, nextAttempt, admission, capacity, selectPending} from '../web/vision/outbox.mjs'
+import {cameraMode} from '../web/vision/health.mjs'
+
+test('queue keys isolate accounts and devices while reusing existing phone data',()=>{
+  assert.notEqual(queueName('a','b-c'),queueName('a-b','c'))
+  assert.notEqual(queueName('a','cam'),queueName('b','cam'))
+  assert.notEqual(queueName('a','cam'),queueName('a','CAM'))
+  assert.equal(queueName(null,'MOB-A'),'hawkeye-MOB-A')
+  assert.throws(()=>queueName('', 'web'))
+})
+
+test('only a verified receipt acknowledges an ordinary capture',()=>{
+  const ack={id:7,request_id:'abc',rule:{status:'alert'}}
+  const check=(status,body)=>receiptAction(status,body,'abc',false)
+  assert.equal(check(200,ack),'saved')
+  assert.equal(check(200,{...ack,duplicate:true}),'saved')
+  assert.equal(check(200,{...ack,id:0}),'hold')
+  assert.equal(check(200,{...ack,request_id:'def'}),'hold')
+  assert.equal(check(200,{id:7,rule:ack.rule}),'hold')
+  assert.equal(receiptAction(200,{id:7,rule:ack.rule},'abc',true),'saved')
+  for(const code of [401,403])assert.equal(check(code),'pause')
+  for(const code of [400,409,410,413,415])assert.equal(check(code),'hold')
+  for(const code of [0,408,429,500,503])assert.equal(check(code),'retry')
+})
+
+test('held, expired or backing off captures do not block the following record',()=>{
+  const now=capacity.ttl+1
+  const items=[{key:'a',captured:1},{key:'b',blocked:'409',captured:now},
+    {key:'c',next:now+1000,captured:now},{key:'d',captured:now}]
+  assert.equal(selectPending(items,now).ready.key,'d')
+  assert.equal(selectPending([{captured:now,next:now-1},...items],now).ready.key,'d')
+  assert.equal(selectPending(items.slice(0,3),now).wait,1000)
+  assert.equal(selectPending(items.slice(0,3),now).held,2)
+  assert.ok(nextAttempt(100,0)>=1000 && nextAttempt(100,0)<=60000)
+  assert.ok(nextAttempt(0,60)>=60000)
+})
+
+test('admission rejects full queue, byte cap and storage reserve before enqueue',()=>{
+  assert.equal(admission(0,0,100),null)
+  assert.match(admission(capacity.count,0,100),/已满/)
+  assert.match(admission(2,capacity.bytes,100),/已满/)
+  assert.match(admission(0,0,100,capacity.reserve),/不足/)
+})
+
+test('camera health distinguishes stalled frames, inference failure and idle',()=>{
+  const run={lastResult:9000}
+  assert.equal(cameraMode(null,false,true,true,9000,10000),'idle')
+  assert.equal(cameraMode(run,false,true,true,9000,10000),'active')
+  assert.equal(cameraMode(run,true,true,true,9000,10000),'paused')
+  assert.equal(cameraMode(run,false,true,true,1000,10000),'stalled')
+  assert.equal(cameraMode(run,false,false,true,9000,10000),'manual')
+  assert.equal(cameraMode({...run,failed:true},false,true,true,9000,10000),'degraded')
+})
+
+test('live frames with no recent inference differ from a frozen camera and a failed model',()=>{
+  const run={lastResult:2000}
+  const resumed={...run,waitingSince:7000}
+  assert.equal(cameraMode(resumed,false,true,true,2000,10000),'starting')
+  assert.equal(cameraMode(resumed,false,true,true,2000,10001),'stalled')
+  assert.equal(cameraMode(run,false,true,true,9900,9999),'active')
+  assert.equal(cameraMode(run,false,true,true,9900,10000),'inference_stale')
+  assert.equal(cameraMode(run,false,true,true,7000,10001),'stalled')
+  assert.equal(cameraMode(run,true,true,true,7000,10001),'paused')
+  assert.equal(cameraMode({...run,failed:true},false,true,true,9900,10000),'degraded')
+  assert.equal(cameraMode({...run,lastResult:0,loading:true},false,true,true,9900,10000),'starting')
+  assert.equal(cameraMode({...run,lastResult:0,readyAt:9500},false,true,true,9900,10000),'starting')
+  assert.equal(cameraMode({...run,lastResult:0,readyAt:2000},false,true,true,9900,10000),'inference_stale')
+  assert.equal(cameraMode({...run,lastResult:10003},false,true,true,10002,10004),'active')
+})
+
+test('server heartbeat remains authoritative when the desk clock is ahead',async()=>{
+  const {deviceHealth}=await import('../web/vision/health.mjs')
+  const report={heartbeat_ms:Date.now()-300000,queue_length:2,oldest_ms:1000}
+  for(const [state,label] of Object.entries({starting:'启动中',active:'正在识别',stalled:'画面中断',
+    inference_stale:'推理中断',degraded:'自动识别不可用',paused:'后台暂停',offline:'心跳中断'})){
+    const text=deviceHealth({...report,state})
+    assert.ok(text.startsWith(label),text)
+    assert.match(text,/本机待传 2 张 · 最早/)
+  }
+})
+
+import {footPoint,observation,ruleSummary,sampleGaps} from '../web/vision/incident.mjs'
+
+test('review flags elapsed time beyond prediction, independent of frame numbering',()=>{
+ const samples=Object.freeze([0,1100,2201,5201,5202].map((ms,i)=>Object.freeze({ms,seq:10+i*4})))
+ const summary=samples=>ruleSummary({observation:{track:{track_id:8,samples}}})
+ assert.deepEqual(sampleGaps(samples.slice(0,2)),[])
+ assert.doesNotMatch(summary(samples.slice(0,2)),/长间隔/)
+ assert.deepEqual(sampleGaps(samples),[2,3])
+ assert.equal(summary(samples),'目标 #8 · 采样跨度 5.202 秒 · 长间隔 2 处')
+ assert.equal(summary(samples.slice(1,3)),'目标 #8 · 采样跨度 1.101 秒 · 长间隔 1 处')
+})
+test('browser evidence removes detector padding and never invents a prior track',()=>{
+ const pt=footPoint({x:280,y:200,w:80,h:120},0,80)
+ assert.deepEqual(pt,{x:.5,y:.5})
+ assert.deepEqual(footPoint({x:290,y:440,w:60,h:100},140,0),{x:.5,y:.8438})
+ const episode='b'.repeat(32)
+ assert.deepEqual(JSON.parse(observation(episode,[pt])),{episode_id:episode,model:'yolov8n-web-v1',points:[pt]})
+ assert.equal(JSON.parse(observation(episode,Array(65).fill(pt))).points,undefined)
+ assert.match(ruleSummary({source:'manual',people:null}),/人数未知/)
+ assert.match(ruleSummary({source:'detector',people:0}),/0 人/)
+})
+
+import {Tracker,originalBox} from '../web/vision/tracking.mjs'
+import {LocalDetector} from '../web/vision/inference.mjs'
+
+const person=(x,score=.9)=>({x:x-35,y:100,w:70,h:180,score})
+function sample(tracker,ms,...boxes){
+  return tracker.observe({seq:(tracker.seq||0)+1,ms,width:640,height:640,boxes})
+}
+
+test('same time axis: overlapping visits have independent dwell at 1, 2, 5 and 10 Hz',()=>{
+  for(const hz of [1,2,5,10]){
+    const tracker=new Tracker({dwellMs:3000}),baseline=new Presence(false,3000)
+    const grouped=[],individual=[]
+    for(let ms=0;ms<=8000;ms+=1000/hz){
+      const boxes=[]
+      if(ms<5000)boxes.push(person(100))
+      if(ms>=2000)boxes.push(person(480))
+      if(baseline.observe(boxes.length,ms))grouped.push(ms)
+      const {alerts}=sample(tracker,ms,...boxes)
+      for(const a of alerts){
+        individual.push([a.track_id,ms])
+        assert.equal(a.samples.length,3*hz+1)
+        assert.equal(a.samples.at(-1).ms-a.samples[0].ms,3000)
+        assert.equal(a.samples[1].ms-a.samples[0].ms,1000/hz)
+      }
+    }
+    assert.deepEqual(grouped,[3000])
+    assert.deepEqual(individual,[[1,3000],[2,5000]])
+  }
+})
+
+test('crossing, one missed box and reversed detector order keep both numbers',()=>{
+  const t=new Tracker()
+  let triggers=0
+  for(let i=0;i<=8;i++){
+    const a=person(120+50*i),b=person(520-50*i)
+    const boxes=i===4?[a]:i%2?[b,a]:[a,b]
+    const {visible,alerts,lost}=sample(t,500*i,...boxes)
+    assert.deepEqual(visible.map(v=>v.id),i===4?[]:i%2?[2,1]:[1,2])
+    assert.deepEqual(lost,i===4?[1,2]:[])
+    triggers+=alerts.length
+  }
+  assert.equal(triggers,2)
+})
+
+test('weak matches cannot start, count, confirm or carry dwell across a miss',()=>{
+  const t=new Tracker({strict:true,dwellMs:1000})
+  assert.equal(sample(t,0,person(90,.4)).visible.length,0)
+  sample(t,500,person(90))
+  sample(t,1000,person(120))
+  assert.deepEqual(sample(t,1500,person(150,.4)).lost,[1])
+  for(const ms of [2000,2500])assert.equal(sample(t,ms,person(180)).alerts.length,0)
+  const alert=sample(t,3000,person(180)).alerts[0]
+  assert.equal(alert.track_id,1)
+  assert.deepEqual(alert.samples.map(s=>s.ms),[2000,2500,3000])
+})
+
+test('suspension is not an exit; real misses permit re-entry and a new ID',()=>{
+  const t=new Tracker()
+  sample(t,0,person(100))
+  assert.equal(sample(t,500,person(100)).alerts.length,1)
+  sample(t,1000)
+  const resumed=sample(t,9000,person(100))
+  assert.deepEqual(resumed.departed,[])
+  assert.equal(resumed.visible[0].id,1)
+  assert.deepEqual(resumed.alerts,[])
+  for(const ms of [9500,10000,10500])assert.deepEqual(sample(t,ms).departed,[])
+  assert.deepEqual(sample(t,11000).departed,[1])
+  sample(t,11500,person(100))
+  t.interrupt()
+  assert.equal(sample(t,12000,person(100)).alerts.length,0)
+  assert.equal(sample(t,12500,person(100)).alerts[0].track_id,2)
+  assert.throws(()=>sample(t,12500))
+  assert.throws(()=>t.observe({seq:1,ms:13000,width:640,height:640,boxes:[]}))
+})
+
+test('clip padding, isolate zones and reset on resolution change',()=>{
+  assert.deepEqual(originalBox({x:160,y:0,w:320,h:320,score:.75},0,140),{box:[.25,0,.75,.5],score:.75})
+  assert.deepEqual(originalBox({x:140,y:320,w:180,h:320,score:.75},140,0).box,[0,.5,.5,1])
+  assert.equal(originalBox(person(80),140,0),undefined)
+  const t=new Tracker({zone:{left:.5,top:0,right:1,bottom:1}})
+  assert.equal(sample(t,0,person(100),person(450)).visible.length,1)
+  const row=t.observe({seq:2,ms:500,width:720,height:1280,dx:140,dy:0,boxes:[person(450)]})
+  assert.equal(row.visible[0].id,2)
+  assert.equal(row.alerts.length,0)
+})
+
+test('simultaneous targets keep distinct evidence, bounded even at maximum dwell',()=>{
+  const t=new Tracker({dwellMs:10000})
+  const boxes=Array.from({length:40},(_,i)=>person(40+i*14))
+  let result
+  for(let i=0;i<=100;i++)result=sample(t,i*100,...boxes)
+  assert.equal(t.tracks.length,32)
+  assert.equal(result.alerts.length,32)
+  assert.equal(result.points.length,40)
+  assert.ok(result.overflow)
+  for(const [i,alert] of result.alerts.entries()){
+    assert.equal(alert.point_index,i)
+    assert.equal(alert.track_id,i+1)
+    assert.ok(observation('a'.repeat(32),result.points,{...alert,session_id:'b'.repeat(32)}).length<16384)
+  }
+})
+
+test('a stalled local detector has no backlog and never accepts a late result',async()=>{
+  const worker={postMessage(){},terminate(){this.stopped=true}}
+  const d=new LocalDetector(worker)
+  const ready=d.start()
+  worker.onmessage({data:{ready:true}})
+  await ready
+  const first=d.detect(new ArrayBuffer(1),25)
+  await assert.rejects(d.detect(new ArrayBuffer(1)),/忙/)
+  await assert.rejects(first,/超时/)
+  assert.ok(worker.stopped)
+  worker.onmessage({data:{boxes:[person(100)]}})
+  await assert.rejects(d.detect(new ArrayBuffer(1)),/未就绪/)
+})
+
+import {Behavior} from '../web/vision/behavior.mjs'
+const version='c'.repeat(64),zone=[0,0,1,1]
+const monitor=(...rules)=>new Tracker({behavior:new Behavior({version,rules})})
+const gate={id:'gate',behavior:'cross',line:[.5,.2,.5,.8],direction:'both'}
+
+test('same eight returns at 1, 2, 5 and 10 Hz preserve direction and loiter timing',()=>{
+  for(const hz of [1,2,5,10]){
+    const t=monitor(gate,{...gate,id:'wrong',direction:'negative'},
+      {id:'walk',behavior:'loiter',zone,hold_ms:4000})
+    const hits={gate:[],wrong:[],walk:[]}
+    for(let i=0;i<=8*hz;i++){
+      const ms=i*1000/hz,x=280+80*(1-Math.abs(i/hz%2-1))
+      const {visible,events}=sample(t,ms,person(x))
+      assert.deepEqual(visible.map(v=>v.id),[1],hz+' Hz at '+ms)
+      for(const {behavior} of events)for(const id of behavior.ids)hits[id].push(ms)
+    }
+    const crossings=Array.from({length:8},(_,i)=>1000*i+Math.ceil(.62*hz)*1000/hz)
+    assert.deepEqual(hits,{gate:crossings,wrong:crossings.filter((_,i)=>i%2===0),walk:[4000]})
+  }
+})
+
+test('return matching does not bridge uncertain, distant or interrupted detections',()=>{
+  for(const extra of [person(550),person(550,.3),null]){
+    const t=monitor(gate)
+    sample(t,0,person(280))
+    sample(t,1000,person(360))
+    const result=extra?sample(t,2000,person(280),extra):sample(t,2000,person(310))
+    assert.notEqual(result.visible[0].id,1)
+    assert.deepEqual(result.events,[])
+  }
+  for(const gap of [1501,3001]){
+    const t=monitor(gate)
+    sample(t,0,person(280))
+    sample(t,1000,person(360))
+    assert.deepEqual(sample(t,1000+gap,person(280)).events,[])
+  }
+})
+
+test('dwell, crowd recovery and negative controls use elapsed time at all camera rates',()=>{
+  for(const hz of [1,2,5,10]){
+    const t=monitor({id:'stay',behavior:'dwell',zone:[.5,0,1,1],hold_ms:8000},
+      {id:'group',behavior:'crowd',zone,min_people:2,hold_ms:4000},
+      {id:'walk',behavior:'loiter',zone,hold_ms:4000},gate)
+    const hits=[]
+    for(let i=0;i<=14*hz;i++){
+      const ms=i*1000/hz,boxes=[person(500+(i%2?5:-5))]
+      if(ms<5000||ms>=8000)boxes.push(person(80+ms/100))
+      const {events}=sample(t,ms,...boxes)
+      for(const {behavior} of events)hits.push([ms,behavior.ids])
+    }
+    assert.deepEqual(hits,[[4000,['group']],[8000,['stay']],[12000,['group']]])
+  }
+})
+
+test('behavior dwell: distinct clocks, edge chatter, sustained exit and re-entry',()=>{
+  const t=monitor({id:'door',behavior:'dwell',zone:[.5,0,1,1],hold_ms:1000})
+  const hits=[]
+  const observe=(ms,...xs)=>{
+    for(const event of sample(t,ms,...xs.map(x=>person(x))).events)hits.push([ms,event.track.track_id])
+  }
+  ;[317,325,318,326,340,355,350,325,315,345,350,350,300,285,285,310,350,355,360]
+    .forEach((x,i)=>observe(i*500,x,...(i>=5?[510]:[])))
+  assert.deepEqual(hits,[[3000,1],[3500,2],[9000,1]])
+})
+
+test('finite directed crossing, return, exact line, extension, weak link and interruption',()=>{
+  function sequence(xs,rule=gate){
+    const t=monitor(rule)
+    return xs.flatMap((x,i)=>sample(t,i*400,person(Math.abs(x),x<0?.25:.9)).events.map(e=>e.track.samples.at(-1).seq))
+  }
+  const roundTrip=[255,285,320,355,370,365,340,315,285]
+  assert.deepEqual(sequence(roundTrip),[4,9])
+  assert.deepEqual(sequence(roundTrip,{...gate,direction:'positive'}),[9])
+  assert.deepEqual(sequence(roundTrip,{...gate,direction:'negative'}),[4])
+  assert.deepEqual(sequence(roundTrip,{...gate,line:[.5,.5,.5,.9]}),[])
+  assert.deepEqual(sequence(roundTrip,{...gate,line:[.5,.4375,.5,.9]}),[])
+  for(const xs of [[290,320,320,350],[310,315,325,317,310],[300,-315,345],[290,317,324,318,290]]){
+    assert.deepEqual(sequence(xs),[])
+  }
+  const t=monitor(gate)
+  sample(t,0,person(290))
+  assert.equal(sample(t,1600,person(350)).events.length,0)
+})
+
+test('loiter window rejects waiting, jitter and queues, triggers once on repeated returns',()=>{
+  const run=xs=>{
+    const t=monitor({id:'check',behavior:'loiter',zone,hold_ms:4000})
+    return xs.flatMap((x,i)=>sample(t,i*250,person(x)).events)
+  }
+  for(const dx of [()=>0,i=>i%2?6:-6,i=>i*5])
+    assert.equal(run(Array.from({length:42},(_,i)=>180+dx(i))).length,0)
+  const walk=[200,240,280,320,360,320,280,240,200,240,280,320,360,320,280,240,200]
+  const hits=run([...walk,...walk])
+  assert.equal(hits.length,1)
+  assert.equal(hits[0].track.samples.at(-1).ms,4000)
+  assert.equal(hits[0].track.samples.length,17)
+})
+
+test('visible crowd needs sustained occupancy and real recovery, no reset on stalls',()=>{
+  const t=monitor({id:'busy',behavior:'crowd',zone,hold_ms:1000,min_people:2})
+  const alerts=[]
+  for(const [i,n] of [2,1,2,2,2,1,2,2,2,1,1,1,1,1,2,2,2].entries()){
+    if(i===6)t.interrupt()
+    const {events}=sample(t,500*i,...[person(100),person(500)].slice(0,n))
+    for(const {behavior,track} of events){
+      assert.equal(track,undefined)
+      assert.equal(behavior.crowd.length,3)
+      alerts.push(i)
+    }
+  }
+  assert.deepEqual(alerts,[4,16])
+})
+
+test('behavior snapshots are immutable and fit the offline observation budget',()=>{
+  const t=monitor({id:'busy',behavior:'crowd',zone,hold_ms:4000,min_people:8},
+    {id:'wait',behavior:'dwell',zone,hold_ms:8000})
+  const boxes=Array.from({length:64},(_,i)=>person(40+i*8))
+  const hits=[]
+  for(let i=0;i<150;i++)hits.push(...sample(t,100*i,...boxes).events)
+  assert.equal(hits.length,33)
+  assert.equal(hits[0].behavior.crowd.length,41)
+  assert.equal(hits[1].track.samples.length,81)
+  for(const {track,behavior} of hits){
+    const raw=observation(version.slice(0,32),Array(64).fill({x:.1234,y:.5678}),
+      track&&{session_id:version.slice(0,32),...track},behavior)
+    assert.ok(raw.length<16384)
+  }
+})
+
+test('slow sampling discards old positions before a later crossing',()=>{
+  const t=monitor(gate)
+  for(let i=0;i<80;i++)sample(t,i*1000,person(295))
+  const {events}=sample(t,80000,person(340))
+  assert.equal(events[0].track.samples[0].ms,70000)
+})
+
+test('equal-cost assignments use the exclusive box first and preserve point indices',()=>{
+  for(const direction of [-1,1])for(const reverse of [false,true]){
+    const tracker=new Tracker({strict:true,dwellMs:3000})
+    const box=x=>({x:x-40,y:180,w:80,h:160,score:.9})
+    for(let ms=0;ms<4000;ms+=500){
+      const boxes=[box(320)]
+      if(ms>=1000)boxes.push(box(320+80*direction))
+      sample(tracker,ms,...boxes)
+    }
+    // One detection is equally close to both predictions. The other is
+    // reachable only by the first track. Both assignments cost 40 pixels.
+    const pair=[box(320-40*direction),box(320+40*direction)]
+    const {alerts,visible,lost,points}=sample(tracker,4000,...(reverse?pair.reverse():pair))
+    assert.deepEqual(lost,[])
+    assert.deepEqual(visible.map(v=>v.id),reverse?[2,1]:[1,2])
+    assert.deepEqual(alerts.map(a=>a.track_id),[2])
+    assert.equal(alerts[0].point_index,reverse?0:1)
+    assert.equal(points[alerts[0].point_index].x,(320+40*direction)/640)
   }
 })

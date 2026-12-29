@@ -18,12 +18,24 @@ HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parents[1]
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 TABLES = ("devices", "events", "event_history", "event_tasks")
+EXTRA_GROUPS = (("capture_receipts",), ("mobile_devices", "mobile_receipts"),
+                ("device_credentials", "access_accounts"))
 NETWORK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def snapshot_tables(actual):
+    # Support pre-upgrade databases while refusing unknown and partial groups.
+    names = list(TABLES)
+    for group in EXTRA_GROUPS:
+        if set(group).issubset(actual):
+            names.extend(group)
+    check(set(actual) == set(names), "Unexpected schema; refusing incomplete snapshot")
+    return names
 
 
 def digest(path):
@@ -125,9 +137,9 @@ class Instance:
     def health(self, tag=None):
         with NETWORK.open(f"http://127.0.0.1:{self.port}/health", timeout=5) as res:
             body = json.load(res)
-        check(body.get("status") == "ok" and body.get("version") == "v1.0"
+        check(body.get("status") == "ok" and body.get("version") in ("v1.0", "v1.1.0")
               and body.get("ai") == "disabled", "Service, database or isolation check failed")
-        print("Healthy", tag or self.info["current"], "queue", body.get("queue"))
+        print("Healthy", tag or self.info["current"], body["version"], "queue", body.get("queue"))
 
     def db(self, *, empty=False):
         volume = self.project + "_database"
@@ -149,8 +161,7 @@ class Instance:
 
     def audit(self):
         actual = set(self.query("SHOW TABLES"))
-        check(actual == set(TABLES), "Unexpected schema; refusing incomplete snapshot")
-        counts = {t: int(self.query("SELECT COUNT(*) FROM " + t)[0]) for t in TABLES}
+        counts = {t: int(self.query("SELECT COUNT(*) FROM " + t)[0]) for t in snapshot_tables(actual)}
         files = inventory(self.uploads)
         rows = self.query("SELECT COALESCE(HEX(filename),'') FROM events ORDER BY id")
         check(len(rows) == counts["events"], "Event count changed")
@@ -192,12 +203,12 @@ class Instance:
         write_json(self.meta, self.info)
         print("Activated", tag, "previous", old)
 
-    def dump(self, stream):
+    def dump(self, stream, counts):
         self.sql("mysqldump", "--protocol=tcp", "-h127.0.0.1", "-uhawk",
                  "--single-transaction", "--quick", "--skip-lock-tables", "--hex-blob",
                  "--no-tablespaces", "--set-gtid-purged=OFF", "--skip-dump-date",
                  "--order-by-primary", "--default-character-set=utf8mb4",
-                 "hawkeye", *TABLES, stdout=stream)
+                 "hawkeye", *snapshot_tables(counts), stdout=stream)
 
     def backup(self, dest, upgrade=None):
         check(self.info["phase"] == "ready" and self.info["current"], "No installed release")
@@ -215,7 +226,7 @@ class Instance:
                 snap.mkdir()
                 counts, images = self.audit()
                 with (snap/"database.sql").open("xb") as stream:
-                    self.dump(stream)
+                    self.dump(stream, counts)
                 shutil.copytree(self.uploads, snap/"uploads", symlinks=True)
                 check(images == inventory(snap/"uploads"), "Evidence changed during backup")
                 write_json(snap/"manifest.json", {"format": 1, "release": self.info["current"],
@@ -241,9 +252,17 @@ class Instance:
               "Unexpected snapshot content")
         del files["manifest.json"]
         meta = json.loads((snap/"manifest.json").read_text())
-        check(meta.get("format") == 1 and files == meta["sha256"], "Snapshot integrity check failed")
+        check(isinstance(meta, dict) and type(meta.get("format")) is int and
+              meta["format"] == 1 and files == meta.get("sha256"), "Snapshot integrity check failed")
+        # Empty directories are absent from the hash inventory. Check the
+        # complete layout before consuming a fresh restore target.
+        check((snap/"uploads").is_dir() and (snap/"database.sql").stat().st_size > 0,
+              "Missing uploads directory or empty database dump")
+        check(isinstance(meta.get("counts"), dict) and
+              all(type(n) is int and n >= 0 for n in meta["counts"].values()),
+              "Invalid snapshot row counts")
         valid_tag(meta["release"])
-        check(set(meta["counts"]) == set(TABLES), "Unknown snapshot schema")
+        snapshot_tables(meta["counts"])
         # Never start the app on an incomplete import, even after a power loss.
         self.info["phase"] = "restoring"
         write_json(self.meta, self.info)

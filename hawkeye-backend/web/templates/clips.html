@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>片段复核 · Hawkeye</title>
+<link rel="stylesheet" href="/vision/ui.css">
+<link rel="stylesheet" href="/vision/clips.css">
+<script type="module" src="/vision/clips.mjs"></script>
+</head>
+<body>
+<main>
+  <header class="row"><a class="action" href="/manage">← 设备管理</a><strong>HAWKEYE　/　模拟环境</strong></header>
+  <h1>片段复核</h1>
+  <p class="hint">内置合成姿态，仅供规则对照。片段保存在服务内存中，重启清空。这里的操作不会发出通知或改变真实事件。</p>
+  <div id="notice" role="status"></div>
+  <article class="setup">
+    <label>生成动作<select id="sample">
+      <option value="fall">快速倒地</option><option value="recover">倒地后起身</option>
+      <option value="bend">弯腰</option><option value="sit">坐下</option>
+      <option value="squat">下蹲</option><option value="shoe">系鞋带</option>
+      <option value="slow">缓慢躺下</option><option value="brief">低位后快速起身</option><option value="lost">中途遮挡</option>
+    </select></label>
+    <label>保留时间<select id="ttl"><option value="600">10 分钟</option><option value="30">30 秒</option></select></label>
+    <button id="create" class="main" disabled>生成片段</button>
+    <label>当前片段 <span id="count"></span><select id="clips" disabled></select></label>
+    <button id="refresh">刷新</button>
+  </article>
+  <article id="empty">正在读取片段…</article>
+  <section id="workspace" hidden>
+    <article>
+      <div class="row"><h2 id="title"></h2><small id="expires"></small></div>
+      <div id="screen">
+        <svg viewBox="0 0 440 220" role="img" aria-label="合成侧面姿态">
+          <defs><pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M22 0H0V22"/></pattern></defs>
+          <rect width="440" height="220" fill="url(#grid)"/>
+          <path d="M0 198H440" stroke="#6f9aad"/>
+          <path d="M0 165H440" stroke="#ffca7b" stroke-dasharray="4 6" opacity=".6"/>
+          <g id="pose">
+            <path id="limbs"/><path id="arm"/><circle id="head" r="11"/><circle id="hip" r="5"/>
+          </g>
+        </svg>
+        <span id="stamp"></span><span id="metrics"></span>
+      </div>
+      <input type="range" id="scrub" min="0" max="20" step="1" aria-label="逐帧查看">
+      <div class="row jumps">
+        <button id="play">播放</button><button id="start">−2 秒</button><button id="marker">标记 0 秒</button><button id="end">+3 秒</button>
+      </div>
+      <div id="finding"><strong id="result"></strong><p id="reason"></p></div>
+      <details><summary>如何判断疑似摔倒</summary>
+        <p>以 0 秒为观察点。直立时躯干倾角不超过 20°，髋部位置不低于画面高度的 55% 线。750 毫秒内髋部下降至少画高的 25%，进入低位横姿并持续至少 1 秒，才提示复核。</p>
+        <p>低位横姿要求倾角至少 65°，髋部达到橙色虚线（画高的 75%）或更低。标记后连续直立半秒记为恢复。以上仅为模拟阈值。</p>
+      </details>
+      <div class="row review">
+        <label>人工复核<select id="review"><option value="pending">待复核</option><option value="check">需跟进</option><option value="dismiss">无需跟进</option></select></label>
+        <button id="save">保存复核</button><button id="delete">删除片段</button>
+      </div>
+    </article>
+    <article>
+      <h2>模拟云端摘要</h2>
+      <p class="hint">只在本机演示。每次单独授权，接收端只能看到所选字段，不包含画面、轨迹或编号。</p>
+      <fieldset id="scope">
+        <legend>本次允许提供</legend>
+        <label><input type="checkbox" id="rule">现场规则结果</label>
+        <label><input type="checkbox" id="hold">连续低位横姿时长</label>
+      </fieldset>
+      <label>模拟响应<select id="scenario"><option value="ok">正常</option><option value="timeout">超时</option><option value="denied">鉴权失败</option></select></label>
+      <p class="hint">待提交字段</p><code id="preview"></code>
+      <label class="check"><input type="checkbox" id="confirm">仅授权当前片段这一次模拟</label>
+      <button id="send" class="main" disabled>模拟生成摘要</button>
+      <div id="last" aria-live="polite"><strong id="status"></strong><p id="summary"></p><code id="payload"></code></div>
+      <button id="clear">清除摘要和模拟记录</button>
+    </article>
+  </section>
+</main>
+</body>
+</html>

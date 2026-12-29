@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>自动值守 · Hawkeye V1.0</title>
+<title>自动值守 · Hawkeye V1.1.0</title>
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--ink:#edf6f5;--soft:#a3b7bc;--mint:#73e6c7;--border:#2a4048}
@@ -30,9 +30,10 @@ input{accent-color:var(--mint);width:19px;height:19px;margin:0;flex-shrink:0}
 label{cursor:pointer}
 .row{padding:0 0 13px;border-bottom:1px solid var(--border)}
 #stats{color:var(--mint);font-size:18px;font-weight:600}
+#rule,#stats{overflow-wrap:anywhere}
 #options{display:grid;gap:10px;margin:0 0 14px}
 #options label{display:flex;align-items:center;justify-content:space-between;gap:8px}
-#options[hidden]{display:none}
+#options[hidden],#options label[hidden]{display:none}
 select,#bounds input{font:inherit;font-size:14px;background:#091a22;color:var(--ink);border:1px solid #425f69;border-radius:7px;padding:5px 7px}
 select{width:58%}
 #bounds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;color:var(--soft);font-size:13px}
@@ -65,7 +66,7 @@ figure #idle p,figure #idle small{color:#d2e7ea}
 figure #device,figure svg{color:#98ecde}
 </style>
 </head>
-<body data-mobile="{{if .}}{{.}}{{end}}">
+<body data-mobile="{{.Mobile}}" data-behavior="{{.Behavior}}">
 <main>
 <header><div><strong>HAWKEYE / WEB</strong><h1>自动值守</h1></div><a id="back" href="/app">返回管理端</a></header>
 <div class="grid">
@@ -84,6 +85,11 @@ figure #device,figure svg{color:#98ecde}
     <label class="row">自动识别人并抓拍<input id="auto" type="checkbox" checked></label>
     <p id="rule">连续两次检测有人时抓拍一次。连续空场 5 秒后可再次触发。</p>
     <div id="options">
+      <label>逐人跟踪（实验）<input id="tracking" type="checkbox" aria-describedby="rule"></label>
+      <label id="behaviorRow" hidden>仅按行为规则抓拍<input id="behavior" type="checkbox" aria-describedby="rule"></label>
+      <label id="rateRow" hidden>目标采样率<select id="rate">
+        <option value="2">2 帧/秒</option><option value="5">5 帧/秒</option><option value="10">10 帧/秒</option>
+      </select></label>
       <label>低负载模式<input id="eco" type="checkbox" aria-describedby="rule"></label>
       <label>连续三次确认<input id="strict" type="checkbox" aria-describedby="rule"></label>
       <label>预警范围<select id="zone">
@@ -113,9 +119,10 @@ figure #device,figure svg{color:#98ecde}
 </aside>
 </div>
 <div role="status" id="notice">浏览器在本机识别人。抓拍上传至 Hawkeye，服务器按布防时段判断是否预警。</div>
-{{if .}}<div id="sync" role="status">正在检查本机待传照片</div>
-<small>断网抓拍会暂存在此浏览器，恢复后自动补传。请勿在公用设备上使用。</small>
-<button id="discard" hidden>清除待传</button>{{end}}
+<div id="sync" role="status">正在检查本机待传照片</div>
+<small><span id="persistence">抓拍暂存在此浏览器，最多 50 张或 64 MiB。重新打开同一设备页可自动补传，超过 7 天需手动清理。请勿在公用设备使用。</span></small>
+<div><button id="clearHeld" hidden>清除需处理项</button> <button id="discard" hidden>清除全部待传</button></div>
+<small id="heartbeat"></small>
 <footer><span>仅使用视频 · 不录音</span><span>锁屏或切换应用会暂停检测</span></footer>
 </main>
 <script type="module" src="/vision/camera.mjs"></script>

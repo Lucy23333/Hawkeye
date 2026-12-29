@@ -137,6 +137,13 @@ func request(c *http.Client, method, path, typ string, body io.Reader) ([]byte, 
 	if typ != "" {
 		req.Header.Set("Content-Type", typ)
 	}
+	if path == "/logout" {
+		for _, cookie := range c.Jar.Cookies(req.URL) {
+			if cookie.Name == "csrf" {
+				req.Header.Set("X-CSRF-Token", cookie.Value)
+			}
+		}
+	}
 	if path == "/upload" {
 		req.Header.Set("X-Device-Key", uploadKey)
 	}
@@ -145,7 +152,7 @@ func request(c *http.Client, method, path, typ string, body io.Reader) ([]byte, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(path == "/logout" && resp.StatusCode == 204) {
 		return nil, fmt.Errorf("%s returned %s", path, resp.Status)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 11<<20))
@@ -191,7 +198,7 @@ func play(path string, speed float64, check bool, simulate string) error {
 	if _, err = request(c, "POST", "/login", "application/json", bytes.NewReader(credentials)); err != nil {
 		return err
 	}
-	defer request(c, "GET", "/logout", "", nil)
+	defer request(c, "POST", "/logout", "", nil)
 	start := time.Now()
 	for i, f := range s.Frames {
 		img, err := render(filepath.Dir(path), f)
@@ -250,7 +257,7 @@ func play(path string, speed float64, check bool, simulate string) error {
 			return fmt.Errorf("event %d mismatch", ack.ID)
 		}
 		var rule rules.Decision
-		if json.Unmarshal(e.Rule, &rule) != nil || rule.Source != "replay" || rule.People != len(f.Boxes) || rule.Simulation != simulate || rule.Reason == "" {
+		if json.Unmarshal(e.Rule, &rule) != nil || rule.Source != "replay" || rule.People == nil || *rule.People != len(f.Boxes) || rule.Simulation != simulate || rule.Reason == "" {
 			return fmt.Errorf("invalid rule receipt for event %d", e.ID)
 		}
 		if rule.Window == "always" && (rule.Status == "alert") != (len(f.Boxes) > 0) {

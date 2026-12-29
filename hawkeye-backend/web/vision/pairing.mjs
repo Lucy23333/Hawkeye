@@ -1,5 +1,6 @@
+import {cameraStates} from './health.mjs'
 const el = id => document.getElementById(id)
-const states = {pending:'等待配对',expired:'已过期',revoked:'已撤销',active:'正在识别',manual:'手动采集',stalled:'画面中断',paused:'后台暂停',idle:'未开启',offline:'离线',degraded:'识别不可用'}
+const states = {...cameraStates,pending:'等待配对',expired:'已过期',revoked:'已撤销',offline:'离线'}
 let shown, version=0
 async function api(action,id) {
   const csrf = document.cookie.split('; ').find(x=>x.startsWith('csrf='))?.slice(5)

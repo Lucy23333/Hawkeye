@@ -95,13 +95,26 @@ func DeleteHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func deleteCapture(db *sql.DB, id int64, name string) (int, error) {
+	// Use the same device-before-event lock order as admission and review.
+	// A concurrent review must see either all or none of this deletion.
+	var device string
+	err := db.QueryRow("SELECT COALESCE(device_id,'') FROM events WHERE id=?", id).Scan(&device)
+	if err == sql.ErrNoRows {
+		return 404, errors.New("event missing")
+	}
+	if err != nil {
+		return 503, err
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return 503, err
 	}
 	defer tx.Rollback()
+	if err = lockDevice(tx, device); err != nil {
+		return 503, err
+	}
 	var actual string
-	err = tx.QueryRow("SELECT filename FROM events WHERE id=? FOR UPDATE", id).Scan(&actual)
+	err = tx.QueryRow("SELECT filename FROM events WHERE id=? AND BINARY COALESCE(device_id,'')=? FOR UPDATE", id, device).Scan(&actual)
 	if err == sql.ErrNoRows || (err == nil && actual != name) {
 		return 404, errors.New("event changed or missing")
 	}

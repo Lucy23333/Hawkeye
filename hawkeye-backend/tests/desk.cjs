@@ -11,6 +11,12 @@ const url='http://127.0.0.1:18081'
   const client=page.request
   assert.equal((await client.post(url+'/delete',{maxRedirects:0})).status(),302)
   assert.equal((await client.post(url+'/login',{data:{username:'testadmin',password:process.env.ADMIN_PASS}})).status(),200)
+  // End the first stream cleanly. A real EventSource then reconnects, and
+  // the desk must backfill a capture that had no live notification.
+  let disconnected=true
+  await page.route('**/api/events/subscribe', route=>disconnected
+    ?route.fulfill({contentType:'text/event-stream',body:'retry: 400\n: ready\n\n'})
+    :route.continue())
   await page.goto(url+'/app')
   await page.locator('#startWatch').click()
   await page.frameLocator('iframe').locator('#start').waitFor()
@@ -23,7 +29,8 @@ const url='http://127.0.0.1:18081'
   assert.equal(res.status(),200)
   const {id}=await res.json()
   assert(Number.isInteger(id))
-  await page.locator('#refresh').click()
+  disconnected=false
+  await page.waitForFunction(()=>document.querySelector('#live').textContent.includes('预警已连接'))
   const card=page.locator('[data-event="'+id+'"]')
   await card.waitFor()
   assert.match(await card.innerText(),/P0-QA/)
@@ -47,6 +54,6 @@ const url='http://127.0.0.1:18081'
   await page.locator('article').first().waitFor()
   assert.equal(await card.count(),0)
   assert.equal((await client.get(url+photo)).status(),404)
-  console.log('P0 dashboard, camera pane, cancel, CSRF, 503, single delete and reload PASS')
+  console.log('P0 dashboard, SSE backfill, camera pane, cancel, CSRF, 503, single delete and reload PASS')
  }finally{await browser.close()}
 })().catch(e=>{console.error(e.message.slice(0,350));process.exitCode=1})

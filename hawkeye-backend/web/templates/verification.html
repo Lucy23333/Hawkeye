@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>模拟核验 · Hawkeye</title>
+<link rel="stylesheet" href="/vision/ui.css">
+<link rel="stylesheet" href="/vision/verification.css">
+<script type="module" src="/vision/verification.mjs"></script>
+</head>
+<body>
+<main>
+  <header class="row"><a class="action" href="/manage">← 设备管理</a><strong>HAWKEYE　/　模拟环境</strong></header>
+  <h1>授权与身份核验</h1>
+  <p class="hint">只使用内置虚构样本。登记仅在本次服务运行期间有效，不采集照片，不触发预警或改变门禁。</p>
+  <div id="notice" role="status"></div>
+  <div class="panels">
+    <article>
+      <h2>授权登记</h2>
+      <form id="enroll" autocomplete="off">
+        <div class="fields">
+          <label>模拟对象<select id="subject"><option>A</option><option>B</option><option>C</option></select></label>
+          <label>授权区域<select id="zone"><option value="lobby">大厅</option><option value="store">库房</option></select></label>
+          <label>每日时段<select id="window"><option value="day">08:00 – 18:00</option><option value="night">18:00 – 次日 08:00</option></select></label>
+          <label>登记有效期<select id="ttl"><option value="600">10 分钟</option><option value="30">30 秒（到期测试）</option><option value="3600">1 小时</option><option value="86400">24 小时</option></select></label>
+        </div>
+        <label>核验方式<select id="mode"><option value="compare">模拟比对或人工核验</option><option value="manual">仅人工核验</option></select></label>
+        <label class="check"><input type="checkbox" id="searchable">另行同意加入模拟候选检索</label>
+        <label class="check"><input type="checkbox" id="consent" required>模拟对象已同意上述范围和有效期</label>
+        <button class="main" id="register" disabled>登记授权</button>
+      </form>
+    </article>
+    <article>
+      <h2>核验回放</h2>
+      <form id="replay" autocomplete="off">
+        <label>核验路径<select id="method"><option value="verify">声明对象 · 一对一比对</option><option value="manual">人工替代核验</option><option value="search">授权库 · 查找候选</option></select></label>
+        <label id="claimRow">声明对象<select id="claim" required></select></label>
+        <label id="sampleRow">模拟样本<select id="sample">
+          <optgroup label="独立回放批次">
+            <option value="a">A · 清晰</option><option value="b">B · 清晰</option><option value="c">C · 清晰</option>
+            <option value="guest">未登记访客</option><option value="pair">A · 两人分离</option>
+          </optgroup>
+          <optgroup label="画面质量和关联">
+            <option value="blur">模糊</option><option value="small">目标过小</option><option value="profile">侧脸</option>
+            <option value="covered">遮挡</option><option value="ambiguous">多人重叠</option><option value="switch">轨迹切换</option>
+            <option value="short">仅一帧合格</option><option value="mixed">帧间不一致</option>
+          </optgroup>
+          <optgroup label="人为构造的错误对照">
+            <option value="guest-like">访客 · 模拟误匹配 A</option><option value="drift">A · 模拟错误拒绝</option>
+          </optgroup>
+        </select></label>
+        <div class="fields" id="context">
+          <label>回放区域<select id="place"><option value="lobby">大厅</option><option value="store">库房</option></select></label>
+          <label>回放时间<input type="time" id="time" value="09:00" required></label>
+        </div>
+        <label class="check" id="manualRow" hidden><input type="checkbox" id="confirm">已通过替代方式人工确认声明对象</label>
+        <button id="run" class="main" disabled>开始核验</button>
+      </form>
+      <section id="result" aria-live="polite"><p>先登记模拟对象，再选择样本进行回放。</p></section>
+    </article>
+  </div>
+  <article>
+    <div class="row"><h2>本次登记</h2><button id="refresh">刷新状态</button></div>
+    <p class="hint">到期按服务端时间判断。撤销立即停止核验，删除后可重新登记。</p>
+    <div id="roster"></div>
+  </article>
+</main>
+</body>
+</html>

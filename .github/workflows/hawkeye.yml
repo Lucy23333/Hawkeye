@@ -59,7 +59,7 @@ jobs:
       - name: Backend, browser rules and cross-platform builds
         if: matrix.suite == 'unit'
         run: |
-          node --test tests/vision.test.mjs
+          node --test tests/vision.test.mjs tests/chrome.test.mjs tests/rule-preview.test.mjs
           for module in web/vision/*.mjs; do node --check "$module"; done
           go test -race -count=1 -mod=vendor ./...
           go vet -mod=vendor ./...
@@ -90,7 +90,8 @@ jobs:
             /hawkeye-backend/tests/linux-ci.py
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 67a4b2b7effe9c8b07631d05c6ea9cd1f923a098
+          # Last v1.0 main. Pin the upgrade fixture even after this PR merges.
+          ref: 52e3c241c7deab8da5cedf0ca38d9f878cd128bb
           path: prior
           persist-credentials: false
           sparse-checkout-cone-mode: false

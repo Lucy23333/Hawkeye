@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hawkeye/internal/database"
+	"hawkeye/internal/models"
 	"hawkeye/internal/security"
 	"hawkeye/web"
 	"net"
@@ -56,7 +57,7 @@ func MobileServer(admin string) (*http.Server, error) {
 	m := mobileService{addr, newRateLimiter(10, time.Minute)}
 	mobileEnabled = true
 	http.HandleFunc("/pairing", AuthMiddleware(m.manage))
-	return &http.Server{Addr: addr, Handler: m, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}, nil
+	return &http.Server{Addr: addr, Handler: AuditHTTP(m), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}, nil
 }
 
 func checkBind(admin, addr string) error {
@@ -126,7 +127,7 @@ func (m mobileService) manage(w http.ResponseWriter, r *http.Request) {
 				state = "pending"
 			case beat == 0:
 				state = "idle"
-			case now-beat > 35:
+			case now-beat > int64(mobileOfflineAfter/time.Second):
 				state = "offline"
 			}
 			list = append(list, map[string]any{"id": id, "state": state, "last": beat, "expires": expires})
@@ -256,12 +257,14 @@ func (m mobileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mobileFail(w)
 		return
 	}
+	actor(r, "mobile", id)
+	resource(r, "device", id)
 	if r.Method == "GET" {
 		switch {
 		case r.URL.Path == "/identity":
 			reply(w, map[string]string{"id": id})
 		case r.URL.Path == "/camera":
-			renderTemplate(w, "camera.html", id)
+			renderCamera(w, id, id)
 		case strings.HasPrefix(r.URL.Path, "/vision/"):
 			web.Vision(w, r)
 		default:
@@ -275,17 +278,22 @@ func (m mobileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Wait one minute", 429)
 			return
 		}
-		state := r.Header.Get("X-Camera-State")
-		switch state {
-		case "active", "manual", "stalled", "paused", "idle", "degraded":
-		default:
-			http.Error(w, "Invalid state", 400)
+		h, ok := parseMobileBeat(r)
+		if !ok {
+			http.Error(w, "Invalid heartbeat", 400)
 			return
 		}
-		if _, err := database.DB.Exec("UPDATE mobile_devices SET beat=?,state=? WHERE id=? AND revoked=0", time.Now().Unix(), state, id); err != nil {
+		now := time.Now()
+		// A paired camera may be monitoring an empty scene for hours before
+		// the first capture. Make its diagnostics visible without an upload.
+		if (h.State != "idle" || h.QueueLength > 0) && !touchDevice(w, r, id, now.In(models.CstZone)) {
+			return
+		}
+		if _, err := database.DB.ExecContext(r.Context(), "UPDATE mobile_devices SET beat=?,state=? WHERE id=? AND revoked=0", now.Unix(), h.State, id); err != nil {
 			mobileFail(w)
 			return
 		}
+		rememberBeat(id, h)
 		w.WriteHeader(204)
 	case "/upload", "/api/preview":
 		upload(w, r, false, id)
@@ -325,17 +333,6 @@ func (v mobileReceipt) reserve(w http.ResponseWriter, tx *sql.Tx, id string) boo
 	if !linked.Valid {
 		return true
 	}
-	var detail []byte
-	var name string
-	err = tx.QueryRow("SELECT filename,rule_detail FROM events WHERE id=? AND device_id=?", linked.Int64, id).Scan(&name, &detail)
-	if err == sql.ErrNoRows {
-		http.Error(w, "Record removed", 410)
-		return false
-	}
-	if err != nil {
-		mobileFail(w)
-		return false
-	}
-	reply(w, map[string]any{"id": linked.Int64, "filename": name, "rule": json.RawMessage(detail), "duplicate": true})
+	v.confirm(w, tx, id, linked.Int64)
 	return false
 }
