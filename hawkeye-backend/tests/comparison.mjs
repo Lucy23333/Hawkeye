@@ -1,62 +1,19 @@
 // Synthetic post-detector observations. No camera, inference or elapsed-day claim.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {Presence,inZone} from '../web/vision/detection.mjs'
+import {Presence} from '../web/vision/detection.mjs'
 import {score,ratio,summarize} from './metrics.mjs'
 import {Tracker} from '../web/vision/tracking.mjs'
 
-const step=500, dwell=3000, zone={left:.5,top:0,right:1,bottom:1}
-const box=x=>({x:x-24,y:180,w:48,h:180,score:.91})
-const scenarioNames=['empty','outside','brief','stay','return']
-
-// Inclusive event windows are scene labels, fixed before generating detections.
-// A missed frame, hallucination or short exit must not change the labels.
-function fixture(batch,scene,i){
-  const id=batch+'-'+scene+'-'+String(i).padStart(2,'0')
-  const start=2+i%4+(batch==='dev'?1:0)
-  const end=start+8+i%3
-  const again=end+(i%5===0?8:13)
-  const windows=scene==='return'?[[start,end],[again,again+8]]:scene==='stay'?[[start,end]]:[]
-  const frames=Array.from({length:40},(_,t)=>{
-    let x=420+(batch==='dev'?5:11)*i+t%3
-    let visible=false
-    switch(scene){
-      case 'empty': visible=batch==='eval'&&i===7&&t>=4&&t<=11; break
-      case 'outside': visible=t>=start&&t<=end; x=(batch==='dev'?80:120)+5*t; break
-      case 'brief': visible=t>=start&&t<start+3+i%4; break
-      case 'stay': visible=t>=start&&t<=end&&!(batch==='eval'&&i===4&&t===start+4); break
-      case 'return': visible=(t>=start&&t<=end)||(t>=again&&t<=again+8); break
-    }
-    return visible?[box(x)]:[]
-  })
-  return {id,windows,frames}
-}
-
-function replay({frames}){
-  const p=new Presence(true,dwell)
-  const alarms={A:[],B:[],C:[],D:[]}
-  let first
-  for(const [t,boxes] of frames.entries()){
-    const inside=boxes.filter(b=>inZone(b,zone,0,0)).length
-    if(boxes.length)alarms.A.push(t)
-    if(inside){
-      alarms.B.push(t)
-      first??=t
-      if(t-first+1>=3&&(t-first)*step>=dwell)alarms.C.push(t)
-    }else first=undefined
-    if(p.observe(inside,t*step))alarms.D.push(t)
-  }
-  return alarms
-}
+import {step,dwell,zone,box,replay,samples,settings} from './offline/lab.mjs'
 
 assert.equal(ratio(0,0),null)
 assert.deepEqual(score([[1,2],[4,6]],[0,1,2,7],step),{expected:2,match:1,duplicates:1,outside:2,miss:1,wait:[0]})
 
 for(const batch of ['dev','eval']){
-  const cases=scenarioNames.flatMap(scene=>Array.from({length:10},(_,i)=>fixture(batch,scene,i+1)))
+  const cases=samples(batch)
   const hash=createHash('sha256').update(JSON.stringify(cases)).digest('hex')
-  const digest=batch==='eval'?'01bd3003b6e5803fc58c5f96824fd0f40127603a0706ff13534b38436c5c4810'
-    :'232627f80241ada3a960dabbc32f3adfc00591811d9e83ad2010ac68f84d0734'
+  const digest=settings.hash[batch]
   assert.equal(hash,digest,'fixture data changed')
   console.log(batch,'5 × 10 clips, 2 Hz, 40 frames each, SHA256',hash)
   // Locked counts make regressions in one strategy visible even when

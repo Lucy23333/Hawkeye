@@ -36,6 +36,8 @@ CHROME_BIN=$(command -v google-chrome)
 node --test "$src/tests/outbox-browser.mjs" "$src/tests/health-browser.mjs" "$src/tests/model-browser.mjs"
 npm install --no-fund --no-audit --ignore-scripts --prefix "$work" playwright-core@1.56.1
 export NODE_PATH="$work/node_modules"
+node --test "$src/tests/offline/lab.test.mjs"
+node "$src/tests/offline/browser.cjs"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
   -keyout key.pem -out cert.pem -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1
 SPKI=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)

@@ -22,6 +22,8 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
+0.11 [离线实验与标注](tests/offline/README.md)使用下方对照实验的两批固定样本。在后端目录运行 `node tests/offline/build.mjs` 生成独立页面。运行 `node tests/offline/report.mjs eval` 可直接输出默认测试批 CSV。页面和命令行均支持读取人工标注项目。
+
 单独体验 0.10 [可视化规则管理](../docs/event-rules.md#可视化规则管理)时，在交互式终端运行 `bash tests/mac-acceptance.sh --rules`。脚本启动独立空库和回环服务，显示临时登录信息。按回车退出并清理。完整联调会自动验证这个页面。
 
 完整演示运行 `bash tests/mac-acceptance.sh --demo`。它依次执行快速回归、四批对照脚本、独立五帧回放和完整隔离联调。下方分项命令可单独使用。演示顺序、逐项核对方法和待实测范围见[内部验收清单](../docs/internal-acceptance.md)。

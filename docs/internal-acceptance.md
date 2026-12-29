@@ -32,6 +32,14 @@ bash tests/mac-acceptance.sh --demo
 - 保持本机 TCP 18081 和 18443 空闲。临时 MySQL 只使用 Unix 套接字。脚本自行准备临时凭据、证书、数据库和上传目录。无需启动既有开发库，也不要把子脚本单独指向运行中的服务。
 - 只想看固定样本时，在后端目录运行 `node tests/comparison.mjs` 和 `node tests/crossing.mjs`。它们不启动浏览器或服务，无法证明上传、恢复或页面操作通过。
 
+## 0.11 离线实验与标注专项
+
+在后端目录运行 `node --test tests/offline/lab.test.mjs` 和 `node tests/offline/browser.cjs`。后者使用现有 Playwright Core 和 Chrome，在断网的浏览器上下文中打开临时 HTML。两项均已纳入开发分支的 `--demo` 预检和移动端 CI 脚本。原 v1.1.0 的验收结果单独保留。
+
+- □ 按[离线实验说明](../hawkeye-backend/tests/offline/README.md)打开页面。两批各 50 段，测试集锁定停留参数。默认 D 方案的异常段共 4 段，逐段核对误检、漏检和两次快速重入。
+- □ 独立标注时隐藏检测框和答案。为重入标两段，为空场标无事件。拒绝重叠区间，未标注段不参与人工汇总。
+- □ 导入错误文件后原标注不变。保存项目，重新打开并导入，核对两批数据。页面和命令行导出的同一批 CSV 一致，参考结果不受修改影响。
+
 ## 0.10 规则管理专项
 
 在后端目录运行 `bash tests/mac-acceptance.sh --rules` 可单独[打开模拟规则页](event-rules.md#可视化规则管理)。它与整套验收使用相同端口，须分开运行。原六段离线讲解页保留 0.9.9 的记录。

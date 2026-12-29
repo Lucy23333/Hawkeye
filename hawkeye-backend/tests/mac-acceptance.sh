@@ -44,6 +44,8 @@ if ((demo)); then
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
+  node --test tests/offline/lab.test.mjs
+  node tests/offline/browser.cjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
   for batch in comparison gaps weak-association crossing; do
     node "tests/$batch.mjs"
