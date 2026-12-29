@@ -84,11 +84,13 @@ def verify_receipts():
             raise AssertionError("Conflicting or deleted capture accepted")
 
 
-def verify(count=1):
+def verify(count=1, version="v1.1.0"):
     client, _ = session()
     def read(path):
         with client.open(URL+path, timeout=10) as r:
             return r.read()
+    health = json.loads(read("/health"))
+    assert health["status"] == "ok" and health["ai"] == "disabled" and health["version"] == version, health
     stats = json.loads(read("/api/queue"))
     assert stats["total"] == stats["alerts"] == count and stats["pending"] == count-1
     rows = json.loads(read("/api/events"))["events"]
@@ -165,14 +167,16 @@ def origin(tmp, app):
     body = json.dumps({"filename":first["filename"], "status":"closed"}).encode()
     req = urllib.request.Request(URL+"/api/events/update",data=body,headers={"X-CSRF-Token":csrf})
     assert json.load(client.open(req, timeout=5))["status"] == "ok"
+    verify(version="v1.0")
     cli("upgrade","current",tmp/"before-upgrade")
     assert inspect(app)["Config"]["Image"] == app.image("current")
     verify()
     cli("rollback")
     assert inspect(app)["Config"]["Image"] == app.image("before")
-    verify()
+    verify(version="v1.0")
     cli("rollback")
     assert inspect(app)["Config"]["Image"] == app.image("current")
+    verify()
     print("PASS compatible upgrade, rollback and reactivation")
     broken = tmp/"broken"
     broken.mkdir()
@@ -194,6 +198,14 @@ def origin(tmp, app):
                                  headers={"X-CSRF-Token":csrf})
     assert json.load(client.open(req, timeout=5))["deleted"] == 3
     verify_receipts()
+    # The old server must still read both generations of evidence. Keep it
+    # read-only until the new server can enforce request IDs again.
+    cli("rollback")
+    verify(2, version="v1.0")
+    cli("rollback")
+    verify(2)
+    verify_receipts()
+    print("PASS evidence, live receipt and deletion marker across a second rollback")
     cli("backup",tmp/"snapshot")
     cli("backup",tmp/"snapshot",reject=True)
     verify(2)

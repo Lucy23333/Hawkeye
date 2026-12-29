@@ -1,8 +1,10 @@
-# Hawkeye 鹰眼 · V1.0
+# Hawkeye 鹰眼 · v1.1.0
 
 Hawkeye 是一个支持本地人员检测的监控与预警项目。浏览器或 Windows 客户端识别画面中的人员，Go 服务按布防时段判断是否预警，值守人员可以查看抓拍、核对原因并关闭事件。基础预警无需云端 AI 密钥。
 
 [操作指南](docs/operations.md) · [后端开发](hawkeye-backend/README.md) · [Windows 客户端](Hawkeye.Client/README.md) · [Linux 部署](docs/linux-deployment.md)
+
+本版增加断网补传、分设备授权、事件复核和可选的[行为规则](docs/event-rules.md)。升级前请阅读[变更与兼容性说明](CHANGELOG.md)。身份核验、片段复核和可视化规则管理仅供模拟，默认关闭。
 
 在 Mac 上可以使用已有的 Chrome 和 MySQL 工具运行[六段模拟演示与内部验收](docs/internal-acceptance.md)。演示使用临时空库，结束后自动清理。
 

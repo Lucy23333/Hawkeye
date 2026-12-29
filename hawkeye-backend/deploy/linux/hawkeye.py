@@ -137,9 +137,9 @@ class Instance:
     def health(self, tag=None):
         with NETWORK.open(f"http://127.0.0.1:{self.port}/health", timeout=5) as res:
             body = json.load(res)
-        check(body.get("status") == "ok" and body.get("version") == "v1.0"
+        check(body.get("status") == "ok" and body.get("version") in ("v1.0", "v1.1.0")
               and body.get("ai") == "disabled", "Service, database or isolation check failed")
-        print("Healthy", tag or self.info["current"], "queue", body.get("queue"))
+        print("Healthy", tag or self.info["current"], body["version"], "queue", body.get("queue"))
 
     def db(self, *, empty=False):
         volume = self.project + "_database"

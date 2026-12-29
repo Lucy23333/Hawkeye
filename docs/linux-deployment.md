@@ -1,10 +1,10 @@
-# Hawkeye V1.0｜Linux 独立部署与恢复操作手册
+# Hawkeye v1.1.0｜Linux 独立部署与恢复操作手册
 
 本指南使用独立的 Linux 实例和 MySQL 数据库。文中的目录和端口仅作示例，实例数据与备份应保存在源码目录之外。
 
 ## 1. 选择环境
 
-- 选用受控的 Linux 主机。工具使用 Python 3.10 以上、Go、Docker Engine 的本地系统套接字和支持 `up --wait` 的 Compose 插件。先确认 Docker 指向本机，使用有本机 Docker 权限的非 root 账户。该权限只给受信任的维护人员。
+- 选用受控的 Linux 主机。工具使用 Python 3.10 以上、Go 1.24 以上、Docker Engine 的本地系统套接字和支持 `up --wait` 的 Compose 插件。先确认 Docker 指向本机，使用有本机 Docker 权限的非 root 账户。该权限只给受信任的维护人员。
 - 从已审查的代码目录构建。Go 使用仓库内 vendor，构建过程中需要 Docker 取得 Alpine 和 MySQL 基础镜像。构建上下文仅包含编译后的程序与专用 Dockerfile。不会使用仓库现有的 `config.json`、`.env`、`uploads` 或旧 Compose 项目。
 - 将实例、备份分别放在仓库外。实例使用私有目录和随机项目编号。不要复制 `instance.json` 创建第二个运行实例。两个实例在同一主机时需分配不同回环端口。
 
@@ -48,7 +48,7 @@ python3 "$tool" "$state" start
 
 | 检查项 | 正常结果或处置方式 |
 |---|---|
-| 健康 | `status` 显示 Compose 状态，并验证 `/health` 返回的状态、版本和云分析开关。期望 Healthy、v1.0、AI 禁用。仅 HTTP 200 不足以判断数据库正常 |
+| 健康 | `status` 显示 Compose 状态，并验证 `/health` 返回的状态、版本和云分析开关。新版期望 Healthy、v1.1.0、AI 禁用。兼容回退时核对旧版 v1.0。仅 HTTP 200 不足以判断数据库正常 |
 | 异常退出 | 应用和数据库都配置 `unless-stopped`。崩溃退出后 Docker 尝试重启。进程仍活着但不健康时应先执行 status 和 logs 排查。健康检查本身不会强制重启 |
 | 开机恢复 | 在使用 systemd 的服务器上用 `systemctl is-enabled docker` 和 `systemctl is-active docker` 核实 Docker 随系统启动并运行。若尚未启用，由主机管理员在核对影响后运行 `sudo systemctl enable --now docker`。计划重启主机前让服务保持运行。手工 stop 后需要再次 start |
 | 日志 | logs 只取应用最近 80 行。两个容器分别配置每个日志文件 8 MiB、最多 3 个。日志会轮换，容器重建后旧日志可能不再可见。记录故障时间、版本和脱敏错误即可 |
@@ -90,7 +90,7 @@ python3 "$tool" "$target" status
 
 ## 5. 兼容版本升级与回退
 
-在新版本的 `hawkeye-backend` 目录重新设置 tool，沿用原 state 与 backups。标签用于区分同一台主机上的构建，产品版本保持 V1.0。每次构建需使用尚未占用的标签。
+在新版本的 `hawkeye-backend` 目录重新设置 tool，沿用原 state 与 backups。请用新版工具完成升级和回退，旧工具仅识别 v1.0 健康响应。每次构建需使用尚未占用的标签。升级前暂停采集，核对待传清零和原图送达。先阅读[回退限制](../CHANGELOG.md#升级与回退)，特别是新版账号权限和行为规则的兼容问题。
 
 ```sh
 tool="$PWD/deploy/linux/hawkeye.py"

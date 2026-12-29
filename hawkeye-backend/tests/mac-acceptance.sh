@@ -43,7 +43,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
-  node --test tests/chrome.test.mjs
+  node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
   for batch in comparison gaps weak-association crossing; do
     node "tests/$batch.mjs"
