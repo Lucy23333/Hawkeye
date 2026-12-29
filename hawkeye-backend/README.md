@@ -11,10 +11,13 @@ Go 服务负责接收抓拍、执行布防规则、维护事件时间线与处�
 ```sh
 go test -mod=vendor ./...
 go vet -mod=vendor ./...
+node --test tests/chrome.test.mjs
 node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
 ```
 
 浏览器测试在临时配置中打开回环页面，使用真实 IndexedDB 和模拟回执，检查普通网页及配对手机的队列。合成视频测试还会模拟推理超时、断流、切到后台、恢复、补传清零和摄像头断开。模型测试用仓库内的 WebAssembly 和 ONNX 对两张纯色图执行推理，仅检查运行时能加载并复用模型。上述测试不会下载浏览器、访问摄像头或写入演示库。macOS 默认使用应用程序目录中的 Google Chrome，其他位置可设置 `CHROME_BIN` 指向可执行文件。仅运行规则测试可用 `node --test tests/vision.test.mjs`。
+
+`tests/chrome.test.mjs` 只检查启动参数。Windows 选择 Edge 时将 `CHROME_BIN` 设为本机 `msedge.exe` 的路径，测试启动器会自动添加 `--edge-skip-compat-layer-relaunch`，避免启动进程退出后另一个进程占用临时配置。Chrome 和其他平台沿用原参数。见 [Windows 复验步骤](../docs/internal-acceptance.md#windows-复验)。
 
 ### Mac 内部联调与模拟验收
 
@@ -95,7 +98,7 @@ bash tests/mac-acceptance.sh
 4. 回到关闭外部分析和通知的服务。覆盖角色变更、断网补传、多人停留、越线、模拟身份与姿态复核。模拟桌面协议客户端退出 62 秒，检查网页上传仍可用。
 5. `tests/latency.cjs` 在同一张值守页面用 performance.now() 测 20 次错开进入的模拟观测。按约 2 Hz 调用实际规则，等待 3 秒后生成预览和抓拍，经本机服务写入并通过 SSE 更新页面。分别报告规则等待、后续链路、入区到提示文字更新的第 50 和第 95 百分位数（最近秩）。不含摄像头、推理、离线队列或屏幕绘制。字节统计仅计对应 JPEG、观测 JSON 或模拟请求体，不含协议开销。
 
-每约 2 秒采样一次主服务进程的 RSS 和 CPU，进程重启期间有间隔。短时资源记录、模拟时钟及浏览器协议测试各自独立。真实 24 小时运行、真实设备、Windows 原生客户端、生产部署恢复和真实视频精度需另行验证。
+每约 2 秒采样一次主服务进程的 RSS 和 CPU，进程重启期间有间隔。短时资源记录、模拟时钟及浏览器协议测试各自独立。Windows 原生客户端的[合成专项结果](../docs/internal-acceptance.md#windows-合成专项记录)单独记录。真实 24 小时运行、真实设备、生产部署恢复和真实视频精度需另行验证。
 
 ### 逐人跟踪验证
 

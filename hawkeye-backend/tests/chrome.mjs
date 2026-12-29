@@ -3,7 +3,16 @@ import {once} from 'node:events'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join,win32} from 'node:path'
+
+export function browserArgs(chrome,profile,url,platform=process.platform){
+  // Edge's compatibility relaunch can exit the tracked process and leave the profile locked.
+  const edge=platform==='win32'&&win32.basename(chrome).toLowerCase()==='msedge.exe'
+  const args=['--headless','--disable-background-networking','--no-first-run',
+    '--no-proxy-server','--user-data-dir='+profile,url]
+  if(edge)args.unshift('--edge-skip-compat-layer-relaunch')
+  return args
+}
 
 // Serve only the explicitly supplied modules on a disposable loopback origin.
 export async function runChrome(html,modules,exercise){
@@ -36,8 +45,8 @@ export async function runChrome(html,modules,exercise){
   try{
     server.listen(0,'127.0.0.1')
     await once(server,'listening')
-    child=spawn(chrome,['--headless','--disable-background-networking','--no-first-run',
-      '--no-proxy-server','--user-data-dir='+profile,'http://127.0.0.1:'+server.address().port+'/'],{stdio:'ignore'})
+    const url='http://127.0.0.1:'+server.address().port+'/'
+    child=spawn(chrome,browserArgs(chrome,profile,url),{stdio:'ignore'})
     closed=new Promise(done=>child.once('close',done))
     child.once('error',reject)
     child.once('exit',()=>reject(Error('Chrome exited before the test completed')))

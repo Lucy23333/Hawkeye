@@ -49,9 +49,10 @@ footer{margin-top:20px;flex-wrap:wrap}
 footer div{display:flex;gap:8px}
 .bar{height:12px;background:#365562;border-radius:6px;overflow:hidden;margin:8px 0 18px}
 .bar i{display:block;height:100%;background:var(--teal)}
-#cases{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
-#cases button{font-size:15px;padding:9px 6px;background:#1c4052;color:#e2f3f5;border-color:#466475}
-#cases button[aria-pressed=true]{background:var(--teal);color:#103434}
+#cases,.switch{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.switch{margin-top:0}
+#cases button,.switch button{font-size:15px;padding:9px 6px;background:#1c4052;color:#e2f3f5;border-color:#466475}
+#cases button[aria-pressed=true],.switch button[aria-pressed=true]{background:var(--teal);color:#103434}
 #decision{display:block;min-height:4.8em}
 @media(min-width:821px) and (max-height:950px){
  main{padding:12px 0}header{padding-bottom:10px}nav{margin-bottom:12px}article{padding:20px 32px}
@@ -61,13 +62,17 @@ footer div{display:flex;gap:8px}
 }
 @media(min-width:821px) and (max-height:750px){
  .panel svg{max-height:24vh}article{padding-block:14px}
+ .panel hr{margin:10px 0}.panel .row{padding:8px 0}
 }
 @media(max-width:820px){section{grid-template-columns:1fr}nav{display:grid;grid-template-columns:repeat(3,1fr)}nav button{font-size:14px}main{padding:16px 0}header{flex-wrap:wrap;gap:5px}footer div{width:100%}footer button{flex:1}header strong{font-size:15px}header span{font-size:12px}h1{margin-bottom:16px}}
+@media(max-width:360px){
+ nav button{font-size:12px}.switch button{font-size:13px;padding-inline:3px}
+}
 </style>
 </head>
 <body>
 <main>
-<header><strong>HAWKEYE</strong><span>0.9.9　/　Mac 内部验收　·　合成数据</span></header>
+<header><strong>HAWKEYE</strong><span>0.9.9　/　Mac 与 Windows　·　合成数据</span></header>
 <nav aria-label="选择讲解环节"></nav>
 <article>
 <div id="counter"></div>
@@ -89,24 +94,30 @@ footer div{display:flex;gap:8px}
 <p>第三帧沿用原请求编号重试，服务端返回同一事件。值守页选择“有效并关闭”后，保留 <b>5 条记录，1 条已关闭</b>。</p>
 <div class="hint">画面按预设坐标绘制，未运行真实人员检测。</div></div>
 </section>
-<section hidden data-name="断网补传" data-title="断网超过一分钟，抓拍会丢吗？" data-test="mobile.cjs · browser-queue.cjs">
+<section hidden data-name="断网补传" data-title="断网或强制退出，抓拍会丢吗？" data-test="mobile.cjs · browser-queue.cjs">
 <figure>
-<small>模拟手机　/　待传图片</small>
+<div class="switch" id="source" role="group" aria-label="选择补传记录">
+<button>模拟手机</button><button>Windows 客户端</button>
+</div>
 <div class="panel" style="padding:0"><strong id="pending"></strong></div>
 <div class="bar"><i id="fill"></i></div>
 <input type="range" id="network" aria-label="查看断网前、离线和重连结果" min="0" max="2" value="1">
 <div class="row"><small>联网</small><small>离线</small><small>重连</small></div>
 <hr style="border:0;border-top:1px solid #395363;margin:20px 0">
-<output id="networkResult" for="network"></output>
+<output id="networkResult" for="network" aria-live="polite"></output>
 </figure>
-<div><h2>重连后核对三处证据</h2>
+<div id="phone"><h2>重连后核对三处证据</h2>
 <p>重载页面，20 张图片全部补传。两台模拟手机共得到 <b>22 条独立事件、22 张原图</b>，两套回执都能逐一关联。</p>
 <p>这一步使用新库。开场的五张图不计入本组。服务端已经提交但回执丢失时，网页重试保留原编号。</p>
-<div class="hint">滑块切换三个观测点。离线操作由同机 Chrome 模拟，未测实体手机。</div></div>
+<div class="hint">滑块切换三个观测点。Mac Chrome 和 Windows Edge 分别模拟断网超过一分钟，未测实体手机。</div></div>
+<div id="desktop" hidden><h2>强退重启后，原图还在吗？</h2>
+<p>Windows 客户端先成功上传一张，再断开测试服务。离线抓拍两张，强制退出后重启，仍有 <b>2 张待传</b>。</p>
+<p>恢复服务后，原请求编号和图片摘要逐一吻合。首张没有重发，最终共 <b>3 条事件、3 张原图</b>。</p>
+<div class="hint">这是 Windows x64 上的合成视频记录。两版后端各用一个空库，计数与模拟手机分开。</div></div>
 </section>
 <section hidden data-name="故障恢复" data-title="服务恢复后，积压任务还要多久？" data-test="restored.py · recovery.py">
 <div class="panel">
-<small>强制结束分析进程后重新启动</small>
+<small>Mac　/　强制结束分析进程后重新启动</small>
 <strong>0.407 秒</strong>首次观察到健康响应
 <hr>
 <strong>45.265 秒</strong>150 项任务全部处理完成
@@ -152,16 +163,21 @@ footer div{display:flex;gap:8px}
 <div class="hint">模拟摘要只接收勾选字段。超时保留现场结果，不修改业务事件或门禁权限。</div></div>
 </section>
 <section hidden data-name="无云预警" data-title="关闭云分析，现场还能独立预警吗？" data-test="latency.cjs · service-suite.sh">
-<div class="panel"><small>20 次模拟入区　/　毫秒</small>
+<div class="panel">
+<div class="switch" id="platform" role="group" aria-label="选择时延记录">
+<button>Mac · Chrome</button><button>Windows · Edge</button>
+</div>
+<small>20 次模拟入区　/　毫秒</small>
+<div id="timing" aria-live="polite">
 <div class="row"><span>阶段</span><span>P50　 /　 P95</span></div>
-<div class="row">规则等待<b>3009.2 / 3464.0</b></div>
-<div class="row">后续链路<b>42.2 / 48.6</b></div>
-<div class="row">入区到提示<b>3055.1 / 3504.9</b></div>
-<hr><small>Mac 上一次 0.9.9 模拟回归的观测值。各分位数独立计算，不能直接相加。</small></div>
+<div class="row">规则等待<b></b></div>
+<div class="row">后续链路<b></b></div>
+<div class="row">入区到提示<b></b></div></div>
+<hr><small>两端各取一次 0.9.9 模拟记录。分位数不能直接相加，单轮结果不能用于平台排名。</small></div>
 <div><h2>浏览器采集，现场服务判断</h2>
 <p>约每秒两次观测，停留满三秒后生成抓拍。20 次入区都收到独立回执并更新值守页。模拟桌面客户端离线时，网页仍可上传。</p>
 <p>计时从首个区域内检测框到页面提示文字更新。未计真实采集、推理、离线排队或屏幕绘制。</p>
-<div class="hint">仍待验证 Windows 原生客户端、实体手机、真实识别效果、连续 24 小时运行和目标环境恢复。</div></div>
+<div class="hint">Windows 客户端合成验收通过，Edge 测试启动修复待复验。实体设备、真实效果、连续 24 小时运行和断电恢复仍待验证。</div></div>
 </section>
 <p id="evidence"></p>
 </article>
@@ -189,10 +205,15 @@ function show(i){
   })
   byId('counter').textContent='0'+(i+1)+' / 06'
   document.querySelector('h1').textContent=sections[i].dataset.title
-  byId('evidence').textContent='复查脚本　'+sections[i].dataset.test
+  showEvidence()
   byId('prev').disabled=i===0
   byId('next').textContent=i===5?'回到开场':'下一步 →'
   window.scrollTo(0,0)
+}
+function showEvidence(){
+  byId('evidence').textContent=index===1&&!byId('desktop').hidden
+    ?'验收记录　Windows x64 · WPF 离线队列与原版 EXE 重启'
+    :'复查脚本　'+sections[index].dataset.test
 }
 byId('prev').onclick=()=>show(index-1)
 byId('next').onclick=()=>show((index+1)%sections.length)
@@ -211,11 +232,24 @@ byId('frame').oninput=()=>{
   byId('observation').textContent=l==null?'空场':'人员预警'
   byId('frame').setAttribute('aria-valuetext',byId('time').textContent+' '+byId('observation').textContent)
 }
+function bindSwitch(id,select){
+  const buttons=byId(id).querySelectorAll('button')
+  buttons.forEach((button,i)=>button.onclick=()=>{
+    buttons.forEach(item=>item.setAttribute('aria-pressed',String(item===button)))
+    select(i)
+  })
+  buttons[0].click()
+}
 byId('network').oninput=()=>{
   const i=byId('network').valueAsNumber
-  byId('pending').textContent=(i===1?20:0)+' 张待传'
+  const desktop=!byId('desktop').hidden
+  const count=desktop?2:20
+  byId('pending').textContent=(i===1?count:0)+' 张待传'
   byId('fill').style.width=i===1?'100%':'0'
-  byId('networkResult').textContent=['已配对，队列为空。','心跳过期，20 张图片仍在本地队列。','重连后观察到队列清零，20 次上传成功。'][i]
+  const messages=desktop
+    ?['首张已收到回执，队列为空。','离线强退并重启，2 张图片仍在队列中。','补传 2 张，首张没有重发，队列清零。']
+    :['已配对，队列为空。','心跳过期，20 张图片仍在本地队列。','重连后观察到队列清零，20 次上传成功。']
+  byId('networkResult').textContent=messages[i]
   byId('network').setAttribute('aria-valuetext',byId('networkResult').textContent)
 }
 const cases=[...document.querySelectorAll('#cases button')]
@@ -224,7 +258,18 @@ for(const button of cases)button.onclick=()=>{
   byId('decision').textContent=button.dataset.answer
 }
 byId('frame').oninput()
-byId('network').oninput()
+bindSwitch('source',i=>{
+  byId('phone').hidden=i!==0
+  byId('desktop').hidden=i!==1
+  byId('network').oninput()
+  showEvidence()
+})
+bindSwitch('platform',i=>{
+  const times=i===0
+    ?['3009.2 / 3464.0','42.2 / 48.6','3055.1 / 3504.9']
+    :['3031.6 / 3077.3','32.5 / 46.6','3063.9 / 3110.3']
+  document.querySelectorAll('#timing b').forEach((cell,n)=>cell.textContent=times[n])
+})
 cases[0].click()
 show(0)
 </script>

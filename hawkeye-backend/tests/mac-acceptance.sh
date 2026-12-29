@@ -39,6 +39,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
+  node --test tests/chrome.test.mjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
   for batch in comparison gaps weak-association crossing; do
     node "tests/$batch.mjs"
@@ -129,4 +130,4 @@ echo "Final event count $(query 'SELECT COUNT(*) FROM events'), orphan history a
 kill "$monitor"; wait "$monitor" || true; monitor=""
 awk '{if (!n++) start=$1; if ($3>rss) rss=$3; if ($4>cpu) cpu=$4; if(n%15==1) print "t(s), RSS(KiB), CPU(%)", $1,$3,$4}
      END {if(!n) exit 1; print "Server samples, span(s), peak RSS(KiB), peak CPU(%)", n,$1-start,rss,cpu}' resources
-if ((demo)); then echo 'Mac 模拟验收 PASS · Windows 实机、真实采集和连续 24 小时运行待验'; fi
+if ((demo)); then echo 'Mac 模拟验收 PASS · Windows Edge 启动修复待复验，真实采集和连续 24 小时运行待验'; fi
