@@ -149,4 +149,4 @@ echo "Final event count $(query 'SELECT COUNT(*) FROM events'), orphan history a
 kill "$monitor"; wait "$monitor" || true; monitor=""
 awk '{if (!n++) start=$1; if ($3>rss) rss=$3; if ($4>cpu) cpu=$4; if(n%15==1) print "t(s), RSS(KiB), CPU(%)", $1,$3,$4}
      END {if(!n) exit 1; print "Server samples, span(s), peak RSS(KiB), peak CPU(%)", n,$1-start,rss,cpu}' resources
-if ((demo)); then echo 'Mac 模拟验收 PASS · Windows Edge 启动修复待复验，真实采集和连续 24 小时运行待验'; fi
+if ((demo)); then echo 'Mac 模拟验收 PASS · 本次未运行 Windows 客户端、Edge、真实采集或连续 24 小时测试'; fi
