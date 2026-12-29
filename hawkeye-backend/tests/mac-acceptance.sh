@@ -47,7 +47,7 @@ if ((demo)); then
   node --test tests/offline/lab.test.mjs
   node tests/offline/browser.cjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
-  for batch in comparison gaps weak-association crossing; do
+  for batch in comparison gaps weak-association crossing formation; do
     node "tests/$batch.mjs"
   done
 fi

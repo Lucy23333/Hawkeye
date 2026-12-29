@@ -6,6 +6,7 @@ node tests/comparison.mjs
 node tests/gaps.mjs
 node tests/weak-association.mjs
 node tests/crossing.mjs
+node tests/formation.mjs
 work=$(mktemp -d)
 db=""
 server=""

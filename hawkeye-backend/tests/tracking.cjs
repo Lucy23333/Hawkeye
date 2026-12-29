@@ -148,17 +148,20 @@ const base='http://127.0.0.1:18081'
   console.log('Offline crossing, wrong way, dwell, crowd and review overlay PASS')
   // At the second alert the detector returns the shared box first. Replay
   // that tie through the served tracker and check both persisted point indices.
-  const replay=frames=>page.evaluate(async input=>{
+  const replay=(input,sizeRecovery=false)=>page.evaluate(async({input,sizeRecovery})=>{
    const {Tracker}=await import('/vision/tracking.mjs')
    const {observation}=await import('/vision/incident.mjs')
-   const tracker=new Tracker({strict:true,dwellMs:3000})
+   const tracker=new Tracker({strict:true,dwellMs:3000,sizeRecovery})
    const uuid=()=>crypto.randomUUID().replaceAll('-','')
    const session_id=uuid(),frames=[]
    const canvas=document.createElement('canvas')
    canvas.width=canvas.height=640
    const ctx=canvas.getContext('2d')
-   for(const {seq,ms,centers} of input){
-    const boxes=centers.map(x=>({x:x-40,y:180,w:80,h:160,score:.9}))
+   for(const {seq,ms,centers,heights} of input){
+    const boxes=centers.map((x,i)=>{
+     const h=heights?.[i]??160
+     return {x:x-40,y:260-h/2,w:80,h,score:.9}
+    })
     const {alerts,points}=tracker.observe({seq,ms,width:640,height:640,boxes})
     for(const a of alerts){
      ctx.clearRect(0,0,640,640)
@@ -169,7 +172,7 @@ const base='http://127.0.0.1:18081'
     }
    }
    return frames
-  },frames)
+  },{input,sizeRecovery})
   const upload=async(device_id,{request_id,observation,jpeg,people})=>{
    const res=await client.post(base+'/upload',{headers:{'X-Device-Key':process.env.DEVICE_KEY},multipart:{
     device_id,request_id,observation,captured_ms:String(Date.now()),person_count:String(people),capture_source:'detector',
@@ -186,6 +189,21 @@ const base='http://127.0.0.1:18081'
    [track.track_id,track.samples.at(-1).ms,track.point_index,points[track.point_index].x]),
    [[1,3000,0,.5],[2,4000,0,.5625]])
   console.log('Equal-cost pair, reversed detection order and persisted foot points PASS')
+  // Simulated comparison only. No camera setting enables this candidate.
+  const shifted=Array.from({length:9},(_,i)=>({
+   seq:i+1,ms:i*500,centers:i<2?[320]:i<8?[320,400]:[348,268],
+   heights:i<8?[160,206]:[206,160]
+  }))
+  assert.equal((await replay(shifted)).length,1)
+  const recovered=await replay(shifted,true)
+  assert.equal(recovered.length,2)
+  for(const frame of recovered)await upload('SHIFT-CI',frame)
+  const shiftRows=(await (await client.get(base+'/api/events?device_id=SHIFT-CI')).json()).events.reverse()
+  assert.deepEqual(shiftRows.map(({Rule:{observation:{track,points}}})=>
+   [track.track_id,track.samples.at(-1).ms,track.point_index,points[track.point_index].x]),
+   [[1,3000,0,.5],[2,4000,0,.5438]])
+  assert.deepEqual(shiftRows[1].Rule.observation.track,JSON.parse(recovered[1].observation).track)
+  console.log('Synthetic size recovery, second dwell and persisted evidence PASS')
   // No long intervals in this deterministic pair.
   await page.goto(base+'/app')
   await page.locator('[data-history="'+saved[0].ID+'"]').click()

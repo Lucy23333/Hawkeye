@@ -31,7 +31,30 @@ function cost(track,box,ms){
   return dist+.2*(Math.abs(Math.log(w/u))+Math.abs(Math.log(h/v)))
 }
 
-function associate(tracks,candidates,ms){
+// A neighbour may take the only reachable box of another moving target.
+// Retry an incomplete assignment only if stable box sizes give a unique
+// one-to-one solution inside the original motion gate. Never reorder points.
+function repairBySize(tracks,candidates,edges,ms){
+  if(tracks.length<2||tracks.length!==candidates.length||tracks.every(t=>t.match))return
+  if(tracks.some(t=>t.suspended||t.missing!==undefined||ms-t.last>predictionLimitMs)||
+     candidates.some(c=>c.ambiguous))return
+  const pairs=new Map(),used=new Set()
+  for(const {t,c,distance} of edges){
+    const [w,h]=size(t.box),[u,v]=size(c.box)
+    const ratio=Math.max(w/u,u/w,h/v,v/h)
+    if(ratio>1.1)continue
+    if(distance>.75||pairs.has(t)||used.has(c))return
+    pairs.set(t,c)
+    used.add(c)
+  }
+  if(pairs.size!==tracks.length)return
+  for(const [t,c] of pairs){
+    t.match=c
+    c.track=t
+  }
+}
+
+function associate(tracks,candidates,ms,repair=false){
   const edges=[]
   for(const c of candidates){
     const start=edges.length
@@ -58,6 +81,7 @@ function associate(tracks,candidates,ms){
     t.match=c
     c.track=t
   }
+  if(repair)repairBySize(tracks,candidates,edges,ms)
 }
 
 // At low rates a turn can put a lone target back at its penultimate
@@ -75,11 +99,13 @@ function matchReturn(t,c,ms){
 export class Tracker {
   tracks=[]
   next=1
-  constructor({strict=false,dwellMs=0,zone=null,behavior=null}={}){
+  constructor({strict=false,dwellMs=0,zone=null,behavior=null,sizeRecovery=false}={}){
     this.required=strict?3:2
     this.dwell=dwellMs
     this.zone=zone
     this.behavior=behavior
+    // Offline comparison only. A replacement can mimic a change of scale.
+    this.sizeRecovery=sizeRecovery&&!behavior
   }
   // No frames is not an empty scene. Break unfinished dwell, suspend motion
   // prediction and preserve the alert latch until fresh misses confirm loss.
@@ -120,7 +146,7 @@ export class Tracker {
       }else if(weak.length<limit)weak.push(c)
     }
     for(const t of this.tracks)t.match=null
-    associate(this.tracks,strong,ms)
+    associate(this.tracks,strong,ms,this.sizeRecovery&&!overflow&&!weak.length)
     if(this.behavior&&this.tracks.length===1&&strong.length===1&&!weak.length){
       matchReturn(this.tracks[0],strong[0],ms)
     }

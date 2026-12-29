@@ -26,7 +26,7 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 单独体验 0.10 [可视化规则管理](../docs/event-rules.md#可视化规则管理)时，在交互式终端运行 `bash tests/mac-acceptance.sh --rules`。脚本启动独立空库和回环服务，显示临时登录信息。按回车退出并清理。完整联调会自动验证这个页面。
 
-完整演示运行 `bash tests/mac-acceptance.sh --demo`。它依次执行快速回归、四批对照脚本、独立五帧回放和完整隔离联调。下方分项命令可单独使用。演示顺序、逐项核对方法和待实测范围见[内部验收清单](../docs/internal-acceptance.md)。
+完整演示运行 `bash tests/mac-acceptance.sh --demo`。它依次执行快速回归、五组对照脚本、独立五帧回放和完整隔离联调。下方分项命令可单独使用。演示顺序、逐项核对方法和待实测范围见[内部验收清单](../docs/internal-acceptance.md)。
 
 在后端目录运行。下列对照实验只需要 Node.js 22 或更高版本。隔离联调脚本使用本机已有的 Go、Google Chrome、可供 Node 加载的 playwright-core、Python 3、OpenSSL 3 或更高版本和 MySQL 8.4（含 mysqldump）。Apple Silicon 默认使用 `/opt/homebrew/opt/mysql@8.4`，其他位置通过 `MYSQL_HOME_TEST` 指向安装根目录。非默认浏览器路径通过 `CHROME_BIN` 指定。无需启动现有数据库或下载浏览器。
 
@@ -35,6 +35,7 @@ node tests/comparison.mjs
 node tests/gaps.mjs
 node tests/weak-association.mjs
 node tests/crossing.mjs
+node tests/formation.mjs
 bash tests/mac-acceptance.sh
 ```
 
@@ -93,7 +94,9 @@ bash tests/mac-acceptance.sh
 - unsampled-pass 中，采样跳过两人交换位置的全过程，12 条报警证据混入另一人的框，其中 6 条末帧仍落在应报区间。实验组在上一帧可见两人且间隔超过 1.1 秒时中断未完成的计时，消除了这批混合证据，也漏掉了 unsampled-short 的 12 次短时到访。此策略未启用。
 - turn 模拟两人被遮挡后各自折返，容易与穿行混淆。轨迹编号只能辅助复核。以上为合成检测框和模拟时钟，不能推断实际识别准确率或处理帧率。
 
-**复核提示。** 同一批回放中，当前方案共报警 178 次。用复核页的逻辑检查每条轨迹，36 条含超过 1100 毫秒的采样间隔。其中 12 条在长间隔两端对应不同的标注目标，另 24 条前后仍是同一个目标。两类情况都显示提示，不改变报警或自动填写复核结论。隔离联调用 Chrome 验证普通轨迹、单处及多处长间隔，核对跳转位置、键盘操作和复核前后的原始证据。
+**0.12 多人移动与补位。** `tests/formation.mjs` 对照现行方案和默认关闭的尺寸辅助方案，单独统计新增 84 段及原 90 段。使用 `--csv` 输出逐人预警、混合证据和换号时刻。见[场景拆解与误报漏报分析](../docs/tracking-analysis.md)。
+
+**复核提示。** 在原有 90 段双人回放中，当前方案共报警 178 次。用复核页的逻辑检查每条轨迹，36 条含超过 1100 毫秒的采样间隔。其中 12 条在长间隔两端对应不同的标注目标，另 24 条前后仍是同一个目标。两类情况都显示提示，不改变报警或自动填写复核结论。隔离联调用 Chrome 验证普通轨迹、单处及多处长间隔，核对跳转位置、键盘操作和复核前后的原始证据。
 
 **隔离联调。** 保持回环端口 18081、18443 空闲。脚本在独立临时目录启动仅监听 Unix 套接字的数据库，使用随机凭据、自签名证书和合成帧，结束时停止测试进程并清理临时目录。以下步骤需要数分钟。
 

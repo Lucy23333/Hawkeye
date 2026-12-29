@@ -8,6 +8,8 @@ Hawkeye 是一个支持本地人员检测的监控与预警项目。浏览器或
 
 在 Mac 上可以使用已有的 Chrome 和 MySQL 工具运行[六段模拟演示与内部验收](docs/internal-acceptance.md)。演示使用临时空库，结束后自动清理。
 
+开发阶段 0.12 增加[多人跟踪与误报漏报分析](docs/tracking-analysis.md)。在仓库根目录运行 `node hawkeye-backend/tests/formation.mjs` 即可比较两种跟踪方案。尺寸辅助只用于模拟对照，值守继续沿用原有匹配逻辑。
+
 开发阶段 0.11 支持[离线实验与数据标注](hawkeye-backend/tests/offline/README.md)。在仓库根目录运行 `node hawkeye-backend/tests/offline/build.mjs`，用 Chrome 打开输出的 HTML，即可回放合成场景、标记应报区间并比较四种预警方案。无需数据库、摄像头或网络。
 
 想自己画警戒线、试跑入区停留或多人聚集时，在 `hawkeye-backend` 下运行 `bash tests/mac-acceptance.sh --rules`，按终端提示进入[可视化规则管理](docs/event-rules.md#可视化规则管理)。只使用模拟数据。

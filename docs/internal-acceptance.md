@@ -32,6 +32,14 @@ bash tests/mac-acceptance.sh --demo
 - 保持本机 TCP 18081 和 18443 空闲。临时 MySQL 只使用 Unix 套接字。脚本自行准备临时凭据、证书、数据库和上传目录。无需启动既有开发库，也不要把子脚本单独指向运行中的服务。
 - 只想看固定样本时，在后端目录运行 `node tests/comparison.mjs` 和 `node tests/crossing.mjs`。它们不启动浏览器或服务，无法证明上传、恢复或页面操作通过。
 
+## 0.12 多目标跟踪专项
+
+从后端目录运行 `node tests/formation.mjs`。按[离线分析说明](tracking-analysis.md)导出明细。使用合成检测框，采集页面没有新增选项。
+
+- □ 84 段新增样本，三种检测顺序逐帧一致。现行匹配 120/180，尺寸辅助 144/180。原 90 段均为 166/180，逐帧摘要未变。
+- □ 核对 `pair-2-left-fixed` 与 `resize-2-left-fixed`，两段观测完全相同。尺寸辅助在前者恢复乙的首报，在后者漏掉丙，保持默认关闭。
+- □ 完整模拟验收第 4 段检查临时设备 `SHIFT-CI`。Chrome 使用实验参数产生两条轨迹，读回末帧时刻为 3000 和 4000 毫秒，第二条脚点横坐标为 0.5438。核对上传前后证据一致。
+
 ## 0.11 离线实验与标注专项
 
 在后端目录运行 `node --test tests/offline/lab.test.mjs` 和 `node tests/offline/browser.cjs`。后者使用现有 Playwright Core 和 Chrome，在断网的浏览器上下文中打开临时 HTML。两项均已纳入开发分支的 `--demo` 预检和移动端 CI 脚本。原 v1.1.0 的验收结果单独保留。

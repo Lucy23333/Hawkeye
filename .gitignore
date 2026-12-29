@@ -32,6 +32,7 @@ hawkeye-backend/uploads/
 !/docs/operations.md
 !/docs/event-rules.md
 !/docs/internal-acceptance.md
+!/docs/tracking-analysis.md
 !/docs/synthetic-demo.html
 !/docs/linux-deployment.md
 /scripts/windows-*
