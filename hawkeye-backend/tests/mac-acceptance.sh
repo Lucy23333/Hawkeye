@@ -5,13 +5,16 @@ umask 077
 test "$(uname -s)" = Darwin
 demo=0
 studio=0
+timing=0
 if [[ $# == 1 && $1 == --demo ]]; then
   demo=1
+elif [[ $# == 1 && $1 == --timing ]]; then
+  timing=1
 elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -43,6 +46,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
+  node --test tests/performance/baseline.test.mjs
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/offline/lab.test.mjs
   node tests/offline/browser.cjs
@@ -52,7 +56,7 @@ if ((demo)); then
   done
 fi
 go build -mod=vendor -o "$work/hawkeye" ./cmd/server
-if ((!studio)); then
+if ((!studio && !timing)); then
   go build -mod=vendor -o "$work/relay" ./cmd/relay
   go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
 fi
@@ -69,13 +73,21 @@ export ADMIN_USER=testadmin
 ADMIN_PASS=$(openssl rand -hex 24)
 DEVICE_KEY=$(openssl rand -hex 24)
 export ADMIN_PASS DEVICE_KEY
-if ((studio)); then
-  export HAWKEYE_RULE_SIM=1 HAWKEYE_ACCESS_CONTROL=1
+check_timing() {
+  HAWKEYE_TIMING_GO="$(go env GOVERSION)" HAWKEYE_TIMING_MYSQL="$(query 'SELECT VERSION()')" \
+    HAWKEYE_TIMING_SUITE="$([[ $timing == 1 ]] && echo standalone || echo integrated)" node "$src/tests/latency.cjs"
+  test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
+  test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id AND c.device_id=e.device_id WHERE e.device_id LIKE 'TIMING-%'")" = 20
+}
+if ((studio || timing)); then
+  export HAWKEYE_ACCESS_CONTROL=1
+  if ((timing)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
   export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
   ./hawkeye >server.log 2>&1 &
   server=$!
   curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
   kill -0 "$server"
+  if ((timing)); then check_timing; exit 0; fi
   printf 'Chrome 无痕窗口打开 http://127.0.0.1:18081/login ，登录后访问 http://127.0.0.1:18081/rules\n本轮账号 %s  临时密码 %s\n' "$ADMIN_USER" "$ADMIN_PASS"
   read -r -p '按回车结束演示并清理临时库和版本。' || true
   exit 0
@@ -141,8 +153,7 @@ monitor=$!
 export HAWKEYE_MAC_FIXTURE=1 HAWKEYE_TEST_DISCONNECT=1
 . "$src/tests/service-suite.sh"
 if ((demo)); then echo '[6/6] 关闭云分析后的现场预警与时延'; fi
-node "$src/tests/latency.cjs"
-test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
+check_timing
 test "$(query 'SELECT COUNT(*) FROM event_history h LEFT JOIN events e ON h.event_id=e.id WHERE e.id IS NULL')" = 0
 test "$(query 'SELECT COUNT(*) FROM event_tasks t LEFT JOIN events e ON t.event_id=e.id WHERE e.id IS NULL')" = 0
 echo "Final event count $(query 'SELECT COUNT(*) FROM events'), orphan history and tasks 0"

@@ -26,3 +26,19 @@ node tests/formation.mjs
 每档独立的 performance.timeOrigin 见 summary.json。metrics.csv 的 frameMs 是取样所用的最近一次新帧回调，sampleMs 是开始取样，detectMs 是开始调用检测器，finishedMs 包含失败或停止的结束时刻，resultMs 仅在有返回结果时填写。时间相对各自页面起点。warmup 和 after 行只用来核对窗口边界，汇总仅用 window。普通页面只在本地派发 sample 事件，不保留记录，不增加网络上报。
 
 成功的实验在仓库根目录 local/performance 下各建独立目录，包含 experiment.json、明细 CSV 和 summary.json。使用已提交且工作树干净的版本复验。临时开发中的 trackedChanges 只检查已跟踪文件，不能代替核对未跟踪文件。原始记录不提交。
+
+## 分段计时与请求体
+
+按 [Mac 环境准备](../../../docs/internal-acceptance.md#mac-从空库开始)配置依赖。运行 `bash tests/mac-acceptance.sh --timing` 启动临时空库和本机服务。完整的 `--demo` 在第六段执行同一脚本，此时已有其他合成记录。两种负载分轮比较。脚本退出自动清理数据库、上传目录和服务，保留本机实验目录。
+
+| events.csv 列 | 起止点或边界 |
+| --- | --- |
+| entry、trigger、send、sse、notice | 同页首次入区、触发采样、抓拍 fetch 前、SSE 消息回调、提示文字变动回调。相对页面 timeOrigin，毫秒 |
+| ruleMs、linkMs、totalMs | trigger − entry、notice − trigger、notice − entry。规则等待含采样和调度，触发后依次绘图、编码、发送预览与抓拍 |
+| previewEncodeMs、captureEncodeMs | 两次独立的 JPEG toBlob 调用到回调 |
+| previewMs、uploadAckMs | 各自从 fetch 前到读完响应，抓拍含 JSON 解析。包含本机服务处理 |
+| transactionMs、persistMs、commitMs | Go 从开始事务、查询已有预警前、调用 Commit 前分别计到提交成功。事务含回执占位和暂存图片，persist 含事件写入、任务、历史、回执关联与提交，均非纯 SQL 执行时间 |
+| uploadToSseMs、pageMs | 抓拍 fetch 到 SSE 消息、SSE 消息到 DOM 提示变化。覆盖本机消息派发和回调，未测屏幕绘制。提示可能先于 HTTP 回执 |
+| previewBytes、captureBytes | 服务端取得的 multipart 请求体 Content-Length。另列 JPEG 和观测 JSON 字节数 |
+
+只在 Mac 隔离脚本的指定回环服务、回环来源、显式计时请求同时满足时返回实验头。普通上传与心跳字段不变。按 visit 和 id 核查每条回执、唯一 SSE 和提示，数据库另查 20 个事件与对应回执。任何缺失或不一致都使验收失败。成功样本可用 events.csv 各耗时列单独排序，取第 10 和第 19 项复算。该实验跳过实际采集、模型推理、离线队列及屏幕绘制，不代表摄像头到人眼的时延。

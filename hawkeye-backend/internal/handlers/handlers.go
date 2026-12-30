@@ -328,6 +328,13 @@ func DevelopmentUploadHandler(w http.ResponseWriter, r *http.Request) {
 	upload(w, r, true, "")
 }
 
+// Only the disposable Mac fixture requests timings. Never trust forwarded addresses.
+func timingFixture(r *http.Request) bool {
+	return r.Header.Get("X-Hawkeye-Timing") == "1" &&
+		os.Getenv("HAWKEYE_MAC_FIXTURE") == "1" && os.Getenv("HAWKEYE_ADDR") == "127.0.0.1:18081" &&
+		strings.HasPrefix(r.RemoteAddr, "127.0.0.1:")
+}
+
 func upload(w http.ResponseWriter, r *http.Request, development bool, bound string) {
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", 405)
@@ -452,6 +459,10 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	if !touchDevice(w, r, deviceID, now) {
 		return
 	}
+	timing := timingFixture(r)
+	if timing {
+		w.Header().Set("X-Fixture-Body-Bytes", fmt.Sprint(r.ContentLength))
+	}
 	if preview || mode == "stream" {
 		stream.BroadcastFrame(deviceID, imgData)
 		stream.BroadcastPreview(deviceID, imgData)
@@ -466,6 +477,10 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		legacyUploads.Add(1)
 	}
 
+	var txStart, writeStart, commitStart time.Time
+	if timing {
+		txStart = time.Now()
+	}
 	// An acknowledged capture, its receipt, tasks and history commit together.
 	tx, err := database.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -515,6 +530,9 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 			state = "queued"
 		}
 	}
+	if timing {
+		writeStart = time.Now()
+	}
 	previous, review, err := previousAlert(tx, deviceID, decision)
 	if err != nil {
 		mobileFail(w)
@@ -550,11 +568,20 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		return
 	}
 	outcomeKnown = false
+	if timing {
+		commitStart = time.Now()
+	}
 	if err = tx.Commit(); err != nil {
 		mobileFail(w)
 		return
 	}
 	outcomeKnown, committed = true, true
+	if timing {
+		done := time.Now()
+		ms := func(from time.Time) float64 { return float64(done.Sub(from)) / float64(time.Millisecond) }
+		w.Header().Set("Server-Timing", fmt.Sprintf("transaction;dur=%.3f, persist;dur=%.3f, commit;dur=%.3f",
+			ms(txStart), ms(writeStart), ms(commitStart)))
+	}
 	stream.BroadcastFrame(deviceID, imgData)
 	publishAlert(id, deviceID, n, now, decision, development)
 	if state == "queued" {
