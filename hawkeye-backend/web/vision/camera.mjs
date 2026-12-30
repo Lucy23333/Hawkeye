@@ -218,6 +218,16 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
 const valid = run => run === current && !document.hidden
 const readable = () => video.readyState >= 2 && video.videoWidth && !video.paused
 
+// Page-local measurements survive a stop. Only current-run times determine health.
+let lastFrameMs=null,lastInferenceMs=null,attempts=0
+export function cameraDiagnostics(){
+  const now=Date.now()
+  return {now,elapsedMs:performance.now(),attempts,lastFrameMs,lastInferenceMs,
+    mode:disconnected?'stalled':cameraMode(current,document.hidden,auto.checked,readable(),current?.lastFrame,now),
+    frameMs:current?.lastFrame||null,inferenceMs:current?.lastResult||null,
+    ...queue?.diagnostics}
+}
+
 // A playing media clock alone does not prove a new frame was delivered.
 // Use the same frame sequence for monitoring, inference and preview.
 const freshFrame=run=>readable()&&!run.waitingSince&&Date.now()-run.lastFrame<=3000
@@ -225,7 +235,7 @@ function trackFrames(run){
   const mark=()=>{
     if(valid(run)&&readable()){
       run.waitingSince=0
-      run.lastFrame=Date.now()
+      lastFrameMs=run.lastFrame=Date.now()
       run.frameTime=performance.now()
       if(++run.frames===1 && run.playing)snap.disabled=false
     }
@@ -429,6 +439,7 @@ async function watch(run) {
         people:result?.boxes.length??null
       }}))
       try{
+        attempts++
         result=await run.detector.detect(pixels)
       }catch(error){
         finished=performance.now()
@@ -462,7 +473,7 @@ async function watch(run) {
         draw.strokeRect(left*image.width,top*image.height,(right-left)*image.width,(bottom-top)*image.height)
         draw.setLineDash([])
       }
-      run.lastResult=Date.now()
+      lastInferenceMs=run.lastResult=Date.now()
       state.textContent = '本机识别中'
       timing.textContent = (run.eco ? '低负载' : '标准')+' · 最近一帧 '+Math.round(elapsed)+' 毫秒'
       if(run.tracker){

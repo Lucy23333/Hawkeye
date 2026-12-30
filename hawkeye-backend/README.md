@@ -106,7 +106,9 @@ bash tests/mac-acceptance.sh
 4. 回到关闭外部分析和通知的服务。覆盖角色变更、断网补传、多人停留、越线、模拟身份与姿态复核。模拟桌面协议客户端退出 62 秒，检查网页上传仍可用。
 5. `tests/latency.cjs` 在同一张值守页面用 performance.now() 测 20 次错开进入的模拟观测。按约 2 Hz 调用实际规则，等待 3 秒后生成预览和抓拍，经本机服务写入并通过 SSE 更新页面。单独运行 `bash tests/mac-acceptance.sh --timing` 可从隔离空库复验。另用 `node tests/performance/sampling.mjs` 实测 Chrome 合成画面的采样与模型推理。两组各自汇总，详见[固定参数、指标和复算方法](tests/performance/README.md)。
 
-每约 2 秒采样一次主服务进程的 RSS 和 CPU，进程重启期间有间隔。短时资源记录、模拟时钟及浏览器协议测试各自独立。Windows 原生客户端的[合成专项结果](../docs/internal-acceptance.md#windows-合成专项记录)单独记录。真实 24 小时运行、真实设备、生产部署恢复和真实视频精度需另行验证。
+另行运行 `bash tests/mac-acceptance.sh --monitor` 在独立的 Mac 临时环境检验资源、画面、推理、队列和预警送达。正常 30 秒与故障 110 秒分开记录。见[监测指标与中断复算](tests/performance/README.md#独立监测与缺测复算)。
+
+完整联调原脚本每约 2 秒采样一次主服务进程的 RSS 和 CPU，进程重启期间有间隔。短时资源记录、模拟时钟及浏览器协议测试各自独立。Windows 原生客户端的[合成专项结果](../docs/internal-acceptance.md#windows-合成专项记录)单独记录。真实 24 小时运行、真实设备、生产部署恢复和真实视频精度需另行验证。
 
 ### 逐人跟踪验证
 

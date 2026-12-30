@@ -59,7 +59,7 @@ async function exercise(){
     check(report?.state===state,'expected '+state+', received '+JSON.stringify(report))
     return report
   }
-  const {sampleEvents}=await import('/vision/camera.mjs')
+  const {sampleEvents,cameraDiagnostics}=await import('/vision/camera.mjs')
   const samples=[]
   sampleEvents.addEventListener('sample',e=>samples.push(e.detail))
   await wait(()=>beat&&!el('start').disabled,'monitor')
@@ -103,6 +103,9 @@ async function exercise(){
   await wait(()=>el('sync').textContent.includes('本机待传 1 张'),'offline capture')
   el('start').click()
   const pending=await pulse('idle')
+  const stopped=cameraDiagnostics()
+  check(stopped.mode==='idle'&&!stopped.frameMs&&!stopped.inferenceMs&&stopped.lastFrameMs&&
+    stopped.lastInferenceMs&&stopped.attempts>0&&stopped.pending===1&&stopped.oldestMs&&stopped.missed===0,'stopped diagnostics')
   check(pending.queue_length===1&&pending.oldest_ms>0,'missing pending capture')
   online=true
   window.dispatchEvent(new Event('online'))
@@ -133,6 +136,7 @@ async function exercise(){
   el('start').click()
   await wait(()=>el('state').textContent==='自动识别不可用','failed worker')
   const degraded=await pulse('degraded')
+  check(!cameraDiagnostics().inferenceMs&&cameraDiagnostics().lastInferenceMs===stopped.lastInferenceMs,'previous run counted as healthy')
   check(degraded.last_frame_ms>0&&!degraded.last_inference_ms,'reused a previous run result')
   track.dispatchEvent(new Event('ended'))
   const ended=await pulse('stalled')

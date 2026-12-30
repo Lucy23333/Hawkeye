@@ -108,9 +108,10 @@ const blockedReason=status=>({
 export async function outbox({account,id,send,onSaved,denied,report}) {
   const db=await openQueue(queueName(account,id))
   let running=false, retry, stopped=false, rerun=false, missed=0
-  let stats={count:0,oldest:0}
+  let stats={count:0,oldest:0},known=false
   const update=s=>{
     stats={count:s.count,oldest:s.oldest}
+    known=true
     const oldest=s.oldest?'，最早 '+new Date(s.oldest).toLocaleString():''
     const queue=s.count?'本机待传 '+s.count+' 张'+oldest:'本机无待传照片'
     const held=s.held?' · 需处理 '+s.held+' 张，'+s.reason:''
@@ -170,6 +171,7 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
         await deliver(s.ready)
       }
     }catch{
+      known=false
       report('本机待传数据暂时无法读取，请检查存储空间，稍后重试',stats.count)
       retry=setTimeout(flush,5000)
     }finally{
@@ -215,5 +217,6 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
   window.addEventListener('online',flush)
   window.addEventListener('pageshow',flush)
   flush()
-  return {enqueue,discard,pause,get stats(){return stats}}
+  return {enqueue,discard,pause,get stats(){return stats},
+    get diagnostics(){return {pending:known?stats.count:null,oldestMs:known&&stats.oldest?stats.oldest:null,missed}}}
 }

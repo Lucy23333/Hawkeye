@@ -6,15 +6,18 @@ test "$(uname -s)" = Darwin
 demo=0
 studio=0
 timing=0
+health=0
 if [[ $# == 1 && $1 == --demo ]]; then
   demo=1
+elif [[ $# == 1 && $1 == --monitor ]]; then
+  health=1
 elif [[ $# == 1 && $1 == --timing ]]; then
   timing=1
 elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -46,7 +49,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
-  node --test tests/performance/baseline.test.mjs
+  node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/offline/lab.test.mjs
   node tests/offline/browser.cjs
@@ -56,7 +59,7 @@ if ((demo)); then
   done
 fi
 go build -mod=vendor -o "$work/hawkeye" ./cmd/server
-if ((!studio && !timing)); then
+if ((!studio && !timing && !health)); then
   go build -mod=vendor -o "$work/relay" ./cmd/relay
   go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
 fi
@@ -79,14 +82,36 @@ check_timing() {
   test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
   test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id AND c.device_id=e.device_id WHERE e.device_id LIKE 'TIMING-%'")" = 20
 }
-if ((studio || timing)); then
+if ((studio || timing || health)); then
   export HAWKEYE_ACCESS_CONTROL=1
-  if ((timing)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
+  if ((timing || health)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
   export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
   ./hawkeye >server.log 2>&1 &
   server=$!
   curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
   kill -0 "$server"
+  if ((health)); then
+    HAWKEYE_SERVER_PID="$server" HAWKEYE_MONITOR_GO="$(go env GOVERSION)" HAWKEYE_MONITOR_MYSQL="$(query 'SELECT VERSION()')" \
+      node "$src/tests/performance/monitor.mjs" &
+    monitor=$!
+    # Only this shell owns and stops its disposable child, never an external PID.
+    while kill -0 "$monitor" 2>/dev/null; do
+      if [[ -f stop-monitor-server ]]; then
+        kill "$server"
+        wait "$server"
+        server=""
+        break
+      fi
+      sleep 0.2
+    done
+    wait "$monitor"
+    monitor=""
+    test -z "$server"
+    test "$(query "SELECT COUNT(*) FROM events WHERE device_id='HEALTH-CAMERA'")" = 1
+    test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id WHERE e.device_id LIKE 'HEALTH-PROBE-%'")" = "$(cat probe-count)"
+    echo 'Monitor database reconciliation PASS'
+    exit 0
+  fi
   if ((timing)); then check_timing; exit 0; fi
   printf 'Chrome 无痕窗口打开 http://127.0.0.1:18081/login ，登录后访问 http://127.0.0.1:18081/rules\n本轮账号 %s  临时密码 %s\n' "$ADMIN_USER" "$ADMIN_PASS"
   read -r -p '按回车结束演示并清理临时库和版本。' || true

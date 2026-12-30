@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import {baseline} from './baseline.mjs'
+import {policy} from './health.mjs'
+
+export const origin='http://127.0.0.1:18081'
+
+// Install before camera.mjs. Only the synthetic canvas can supply frames.
+// A fault can suppress a single real Worker reply without pausing the video.
+function fixture({width,height,sourceHz,shade}){
+  let online=true
+  Object.defineProperty(navigator,'onLine',{get:()=>online})
+  window.setOnline=value=>{
+    online=value
+    window.dispatchEvent(new Event(value?'online':'offline'))
+  }
+  const canvas=document.createElement('canvas')
+  canvas.width=width
+  canvas.height=height
+  const ctx=canvas.getContext('2d')
+  ctx.fillStyle='rgb('+[shade,shade,shade].join(',')+')'
+  const paint=()=>{if(!window.freeze)ctx.fillRect(0,0,width,height)}
+  paint()
+  setInterval(paint,1000/sourceHz)
+  navigator.mediaDevices.getUserMedia=async()=>canvas.captureStream(sourceHz)
+  window.Worker=class extends Worker{
+    constructor(...args){
+      super(...args)
+      this.addEventListener('message',event=>{
+        if(window.block&&event.data.boxes)event.stopImmediatePropagation()
+      })
+    }
+  }
+}
+
+export async function openPages(browser){
+  const context=await browser.newContext({permissions:[],serviceWorkers:'block'})
+  context.setDefaultTimeout(12000)
+  await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
+  const login=await context.request.post(origin+'/login',{maxRedirects:0,
+    data:{username:'testadmin',password:process.env.ADMIN_PASS}})
+  assert.equal(login.status(),200)
+  const desk=await context.newPage()
+  await desk.goto(origin+'/app')
+  await desk.waitForSelector('#live.online')
+  const camera=await context.newPage()
+  await camera.addInitScript(fixture,baseline.sampling)
+  await camera.goto(origin+'/camera?id=HEALTH-CAMERA')
+  await camera.evaluate(async()=>{
+    const {cameraDiagnostics,sampleEvents}=await import('/vision/camera.mjs')
+    const counts={accepted:0,failed:0,stale:0,interrupted:0}
+    let detectorMs=null,modelMs=null
+    sampleEvents.addEventListener('sample',({detail:r})=>{
+      counts[r.status]++
+      if(r.status==='accepted'){
+        detectorMs=r.resultMs-r.detectMs
+        modelMs=r.modelMs
+      }
+    })
+    window.snapshot=()=>({...cameraDiagnostics(),...counts,detectorMs,modelMs})
+  })
+  await camera.locator('#strict').check()
+  await camera.locator('#dwell').selectOption('3')
+  await camera.locator('#zone').selectOption('right')
+  await camera.locator('#start').click()
+  await camera.waitForFunction(warmup=>window.snapshot().accepted>=warmup,baseline.sampling.warmup)
+  return {context,desk,camera}
+}
+
+// A separate synthetic detector request tests delivery even in an empty scene.
+// Never infer delivery from /health or from the POST alone.
+export async function delivery(desk,device){
+  return desk.evaluate(async({device,limit})=>{
+    const canvas=document.createElement('canvas')
+    canvas.getContext('2d').fillRect(0,0,120,80)
+    const jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg'))
+    const form=new FormData()
+    const request_id=crypto.randomUUID().replaceAll('-','')
+    for(const [key,value] of Object.entries({device_id:device,request_id,captured_ms:String(Date.now()),
+      capture_source:'detector',person_count:'1'}))form.append(key,value)
+    form.append('image',jpeg,'probe.jpg')
+    const token=document.cookie.split('; ').find(s=>s.startsWith('csrf='))?.slice(5)
+    const notice=document.querySelector('#notice')
+    const start=performance.now()
+    let seen
+    const watcher=new MutationObserver(()=>{
+      const match=notice.textContent.match(/^新预警 #(\d+) · ([\w-]+) ·/)
+      if(match?.[2]===device)seen={id:Number(match[1]),noticeMs:Date.now(),noticeDelayMs:performance.now()-start}
+    })
+    watcher.observe(notice,{subtree:true,childList:true,characterData:true})
+    try{
+      const response=await fetch('/upload',{method:'POST',body:form,redirect:'error',
+        headers:{'X-CSRF-Token':token},signal:AbortSignal.timeout(limit)})
+      if(!response.ok)return {probe:'down'}
+      const ack=await response.json()
+      if(ack.request_id!==request_id||ack.duplicate!==false||ack.rule?.status!=='alert')return {probe:'down'}
+      while(!seen&&performance.now()-start<limit)await new Promise(resolve=>setTimeout(resolve,20))
+      if(!seen||seen.id!==ack.id||seen.noticeDelayMs>limit)return {probe:'down'}
+      return {probe:'ok',eventId:ack.id,noticeMs:seen.noticeMs,noticeDelayMs:seen.noticeDelayMs}
+    }finally{watcher.disconnect()}
+  },{device,limit:policy.probeMs})
+}

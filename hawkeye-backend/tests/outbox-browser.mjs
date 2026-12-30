@@ -58,6 +58,9 @@ async function exercise(){
     await wait(()=>queue.stats.count===1&&held===0)
     const remaining=await read()
     check(remaining.length===1&&remaining[0].key==='e'.repeat(32),id+' discarded a retry')
+    // Admission rejects the synthetic size before any large allocation or write.
+    try{await queue.enqueue({...record,blob:{size:65*1024*1024}})}catch{}
+    check(queue.diagnostics.missed===1&&queue.diagnostics.pending===1,'missed write diagnostics')
     db.close()
   }
 }
