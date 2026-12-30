@@ -6,6 +6,9 @@ import {LocalDetector} from './inference.mjs'
 import {Behavior} from './behavior.mjs'
 import {Tracker} from './tracking.mjs'
 
+// Local diagnostics only. No frame data, device identifiers, persistence or heartbeat changes.
+export const sampleEvents=new EventTarget()
+
 const randomID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
 const el = id => document.getElementById(id)
 const video = document.querySelector('video')
@@ -223,7 +226,7 @@ function trackFrames(run){
     if(valid(run)&&readable()){
       run.waitingSince=0
       run.lastFrame=Date.now()
-      run.frameTime=Math.round(performance.now())
+      run.frameTime=performance.now()
       if(++run.frames===1 && run.playing)snap.disabled=false
     }
   }
@@ -403,7 +406,7 @@ async function watch(run) {
       }
       sampled = run.frames
       run.lastSample=run.lastFrame
-      const ms=run.frameTime,width=video.videoWidth,height=video.videoHeight
+      const frameMs=run.frameTime,ms=Math.round(frameMs),width=video.videoWidth,height=video.videoHeight
       const expected=run.tracker?.behavior&&profile.behavior_frame
       if(expected&&(expected[0]!==width||expected[1]!==height)){
         run.frameError='画幅 '+width+' × '+height+' 与标定 '+expected.join(' × ')+' 不符'
@@ -418,13 +421,32 @@ async function watch(run) {
       ctx.fillRect(0,0,640,640)
       ctx.drawImage(image,dx,dy,image.width*scale,image.height*scale)
       const pixels = ctx.getImageData(0,0,640,640).data.buffer
-      const {boxes,weak}=await run.detector.detect(pixels)
-      if (!valid(run) || run.revision !== revision) continue
-      const elapsed = performance.now()-lastFrame
+      const detectMs=performance.now()
+      let result,finished
+      const reportSample=status=>sampleEvents.dispatchEvent(new CustomEvent('sample',{detail:{
+        seq:sampled,frameMs,sampleMs:lastFrame,detectMs,resultMs:result?finished:null,
+        finishedMs:finished,modelMs:result?.modelMs??null,status,width,height,
+        people:result?.boxes.length??null
+      }}))
+      try{
+        result=await run.detector.detect(pixels)
+      }catch(error){
+        finished=performance.now()
+        reportSample(current===run?'failed':'interrupted')
+        throw error
+      }
+      finished=performance.now()
+      if (!valid(run) || run.revision !== revision) {
+        reportSample('interrupted')
+        continue
+      }
+      const {boxes,weak}=result
+      const elapsed = finished-lastFrame
       if (overlay.width !== image.width) overlay.width = image.width
       if (overlay.height !== image.height) overlay.height = image.height
       draw.clearRect(0,0,overlay.width,overlay.height)
       if (elapsed > 3000 || (run.tracker && performance.now()-ms>3000)) {
+        reportSample('stale')
         interrupt(run)
         state.textContent = '识别延迟过高'
         stats.textContent = '已跳过过期画面'
@@ -448,6 +470,7 @@ async function watch(run) {
         const interval=ms-run.tracker.ms
         if(interval>0&&interval<=3000)timing.textContent+=' · 采样间隔 '+interval+' 毫秒'
         trackSample(run,draw,image,scale,{seq:sampled,ms,width,height,boxes:[...boxes,...weak],dx,dy})
+        reportSample('accepted')
         await sleep(restMs(performance.now()-lastFrame,run.eco,run.fps))
         continue
       }
@@ -482,6 +505,7 @@ async function watch(run) {
         if(growth){run.high=count;run.additional++}
         capture(run,image,count,observation(run.episode,points))
       }
+      reportSample('accepted')
       await sleep(restMs(performance.now()-lastFrame,run.eco))
     }
   } catch (e) {

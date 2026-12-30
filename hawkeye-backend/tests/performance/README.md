@@ -18,3 +18,11 @@ node tests/formation.mjs
 - 每次取样只记一种结果，采用、过期、被暂停或停止打断、失败。保留最近取样对应的帧时刻和最近采用结果时刻，不能据此推断没取样期间的画面。预处理从取样到调用检测器，检测器往返包含 Worker 通信、转换、模型执行和后处理，模型执行单测 model.run。未返回结果的请求不填成功耗时。
 - 时延用最近秩，升序取第 ceil(p × n) 项。每段单列 n、P50、P95；缺测不补零，空序列分位数为 null。端到端对每次观测直接相减后再求分位数。分段可能重叠，不能相加。不同进程只比较各自的持续时间。
 - 分开报告抓拍与预览请求体字节数，图片和观测 JSON 已包含在对应请求体内。不含头部、传输开销和 SSE。重试与云端流量未在本轮测量。真实设备、真实素材、跨机时钟、离线队列、后台中断和连续运行需另验。
+
+## 在 Chrome 测量采样与推理
+
+执行 `node tests/performance/sampling.mjs`。使用已有 Chrome 和临时回环页，替换媒体源、登录和心跳，实际运行采集循环、Worker 和仓库内的 ONNX 模型。只有合成画布进入视频元素。出现人员框、意外请求、未采用结果或不可用模型时本轮未通过。
+
+每档独立的 performance.timeOrigin 见 summary.json。metrics.csv 的 frameMs 是取样所用的最近一次新帧回调，sampleMs 是开始取样，detectMs 是开始调用检测器，finishedMs 包含失败或停止的结束时刻，resultMs 仅在有返回结果时填写。时间相对各自页面起点。warmup 和 after 行只用来核对窗口边界，汇总仅用 window。普通页面只在本地派发 sample 事件，不保留记录，不增加网络上报。
+
+成功的实验在仓库根目录 local/performance 下各建独立目录，包含 experiment.json、明细 CSV 和 summary.json。使用已提交且工作树干净的版本复验。临时开发中的 trackedChanges 只检查已跟踪文件，不能代替核对未跟踪文件。原始记录不提交。

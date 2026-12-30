@@ -11,9 +11,9 @@ export class LocalDetector {
   }
   async detect(pixels,timeout=15000){
     if(!this.ready)throw Error('识别模块未就绪')
-    const {boxes,weak=[]}=await this.request(pixels,timeout)
+    const {boxes,weak=[],modelMs=null}=await this.request(pixels,timeout)
     if(!Array.isArray(boxes)||!Array.isArray(weak))throw Error('无效识别结果')
-    return {boxes,weak}
+    return {boxes,weak,modelMs}
   }
   request(pixels,timeout){
     if(this.pending||this.closed)throw Error('推理服务忙或已停止')

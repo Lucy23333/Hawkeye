@@ -59,7 +59,9 @@ async function exercise(){
     check(report?.state===state,'expected '+state+', received '+JSON.stringify(report))
     return report
   }
-  await import('/vision/camera.mjs')
+  const {sampleEvents}=await import('/vision/camera.mjs')
+  const samples=[]
+  sampleEvents.addEventListener('sample',e=>samples.push(e.detail))
   await wait(()=>beat&&!el('start').disabled,'monitor')
   await beat()
   check(!report,'unused camera registered')
@@ -67,6 +69,7 @@ async function exercise(){
   await wait(()=>el('stats').textContent==='未检测到人员','empty scene')
   await sleep(600)
   const first=await pulse('active')
+  check(samples[0]?.status==='accepted'&&samples[0].modelMs===null,'missing accepted sample')
   check(first.last_frame_ms&&first.last_inference_ms,'missing diagnostics')
   blocked=true
   await wait(()=>resume,'worker blocked')
@@ -94,6 +97,7 @@ async function exercise(){
   await sleep(1200)
   const recovered=await pulse('active')
   check(recovered.last_inference_ms>stalled.last_inference_ms&&recovered.last_frame_ms>stalled.last_frame_ms,'no fresh inference')
+  check(samples.some(s=>s.status==='interrupted')&&samples.at(-1).status==='accepted','stale result reused')
   check(!uploads,'empty scene produced an upload')
   el('snap').click()
   await wait(()=>el('sync').textContent.includes('本机待传 1 张'),'offline capture')
@@ -118,6 +122,7 @@ async function exercise(){
   el('start').click()
   await wait(()=>el('notice').textContent.includes('推理超时'),'worker timeout')
   await pulse('degraded')
+  check(samples.at(-1).status==='failed'&&samples.at(-1).resultMs===null,'timeout counted as inference')
   resume()
   el('snap').click()
   await wait(()=>uploads===2,'manual fallback after timeout')

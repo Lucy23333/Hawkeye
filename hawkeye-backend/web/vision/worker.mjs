@@ -18,9 +18,11 @@ async function start() {
         rgb[i+2*area] = pixels[i*4+2]/255
       }
       const tensor = new Tensor('float32', rgb, [1,3,640,640])
+      const begin = performance.now()
       const output = await model.run({[model.inputNames[0]]:tensor})
+      const modelMs = performance.now()-begin
       const candidates=people(output[model.outputNames[0]],.2)
-      self.postMessage({boxes:candidates.filter(b=>b.score>=.5),
+      self.postMessage({modelMs,boxes:candidates.filter(b=>b.score>=.5),
         weak:candidates.filter(b=>b.score<.5).slice(0,32)})
     } catch (error) {
       console.error(error)
