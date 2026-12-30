@@ -43,11 +43,13 @@ async function exercise(){
     if(rows.at(-1)?.status==='failed'||el('state').textContent==='自动识别不可用')throw Error('detector failed')
     await sleep(20)
   }
+  // Stopping can abort a subsequent out-of-window request while Chrome reports its version.
+  const completed=rows.slice()
   el('start').click()
   clearInterval(timer)
   const info=await navigator.userAgentData.getHighEntropyValues(['fullVersionList'])
   const chrome=info.fullVersionList.find(b=>b.brand==='Google Chrome')?.version||navigator.userAgent
-  return {chrome,timeOrigin:performance.timeOrigin,unexpected,rows}
+  return {chrome,timeOrigin:performance.timeOrigin,unexpected,rows:completed}
 }
 
 const read=path=>readFile(new URL('../../web/'+path,import.meta.url))
