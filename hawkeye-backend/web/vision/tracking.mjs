@@ -119,6 +119,14 @@ export class Tracker {
     }
     this.previous=undefined
   }
+  retryAfterMiss(id,retryAt){
+    const t=this.tracks.find(t=>t.id===id)
+    if(!t?.alerted||this.behavior)return
+    t.alerted=false
+    t.samples=[]
+    t.retryAt=retryAt
+    return true
+  }
   observe({seq,ms,width,height,boxes,dx=0,dy=0}){
     if(![seq,ms,width,height].every(Number.isSafeInteger)||ms<0||seq<1||width<1||height<1||
        seq<=this.seq||ms<=this.ms)throw Error('无效或重复的观测帧')
@@ -196,7 +204,7 @@ export class Tracker {
         // At 10 Hz the 10 s dwell fits. Keep the start if sampling faster.
         if(t.samples.length>110)t.samples.splice(1,1)
         t.elapsed=ms-t.samples[0].ms
-        if(t.samples.length>=this.required&&t.elapsed>=this.dwell){
+        if(t.samples.length>=this.required&&t.elapsed>=this.dwell&&ms>=(t.retryAt??0)){
           alerts.push({track_id:t.id,point_index:index,width,height,
             required:this.required,dwell_ms:this.dwell,samples:t.samples})
           t.alerted=true

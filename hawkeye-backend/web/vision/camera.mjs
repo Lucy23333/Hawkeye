@@ -1,5 +1,5 @@
 import {footPoint,observation,riskLabel} from './incident.mjs'
-import {outbox} from './outbox.mjs'
+import {outbox,NotStoredError} from './outbox.mjs'
 import {cameraMode,cameraStates} from './health.mjs'
 import {Presence,restMs,inZone} from './detection.mjs'
 import {LocalDetector} from './inference.mjs'
@@ -310,7 +310,7 @@ function saved(run,result,manual){
     tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
 }
 
-async function capture(run, image, count, observed, captured) {
+async function capture(run, image, count, observed, captured, retry) {
   const manual = count === undefined
   if (manual) snap.disabled = true
   if (!manual) tell('检测到 '+count+' 人，正在保存抓拍…')
@@ -320,20 +320,25 @@ async function capture(run, image, count, observed, captured) {
     if (result) saved(run,result,manual)
   } catch (e) {
     if (current === run) {
-      tell('未确认保存 · '+e.message+'。请核对记录，必要时手动补拍。',true)
-      // A missing response does not prove that the server failed to save.
-      // Keep the occupancy latch until the scene has cleared.
+      if(e instanceof NotStoredError){
+        // A queued capture keeps its latch even if the server reply is lost.
+        const rearmed=retry?.(performance.now()+5000)
+        tell('本机未保存 · '+e.message+(rearmed?'。仍满足条件时将重新抓拍。':'。必要时请手动补拍。'),true)
+      }else tell('未确认保存 · '+e.message+'。请核对记录，必要时手动补拍。',true)
     }
   } finally {
     if (current === run && manual) snap.disabled = false
   }
 }
 
+const busyQueue=()=>queue&&['near','full'].includes(queue.stats.pressure)
 async function share(run) {
   let failures = 0, shared = 0
   const thumbnail = canvas(0,0)
   while (current === run) {
-    if (valid(run) && preview.checked && freshFrame(run) && run.frames!==shared) {
+    if (preview.checked && busyQueue()) {
+      network.textContent='待传较多，暂停预览，队列回落后恢复'
+    } else if (valid(run) && preview.checked && freshFrame(run) && run.frames!==shared) {
       shared=run.frames
       try {
         await upload(run,frame(640,thumbnail),'stream')
@@ -385,7 +390,9 @@ function trackSample(run,draw,image,scale,sample){
   for(const {track,behavior} of [...events,...alerts.map(track=>({track}))]){
     if(behavior?.crowd&&profile.behavior_frame)behavior.frame=[sample.width,sample.height]
     const observed=observation(randomID(),points,track&&{session_id:run.session,...track},behavior)
-    capture(run,image,points.length,observed,run.lastSample)
+    // A one-off crossing cannot be recreated from a later frame.
+    const retry=behavior||!track?null:at=>run.tracker.retryAfterMiss(track.track_id,at)
+    capture(run,image,points.length,observed,run.lastSample,retry)
   }
 }
 
@@ -511,10 +518,16 @@ async function watch(run) {
       }
       // Only an explicit server merge window enables follow-up evidence.
       // Limit growth bursts and never associate positions across frames.
-      const growth=p.occupied && count>run.high && Date.now()<run.followUntil && run.additional<4
+      const growth=p.occupied && count>run.high && Date.now()<run.followUntil && run.additional<4 && !busyQueue()
       if(trigger||growth){
         if(growth){run.high=count;run.additional++}
-        capture(run,image,count,observation(run.episode,points))
+        const episode=run.episode
+        const retry=trigger?at=>{
+          if(run.episode!==episode||!p.occupied)return false
+          p.retryAfterMiss(at)
+          return true
+        }:null
+        capture(run,image,count,observation(episode,points),undefined,retry)
       }
       reportSample('accepted')
       await sleep(restMs(performance.now()-lastFrame,run.eco))

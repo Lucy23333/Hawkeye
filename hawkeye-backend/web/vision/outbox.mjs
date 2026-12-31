@@ -9,10 +9,28 @@ export function queueName(account,id) {
   return 'hawkeye-browser-'+JSON.stringify([account,id])
 }
 
-export function admission(count,bytes,size,free=Infinity){
-  if(count>=capacity.count || bytes+size>capacity.bytes)return '待传队列已满，请恢复连接或处理待传照片'
-  if(free-size<capacity.reserve)return '本机可用空间不足，请腾出空间'
+// Only failures before a local transaction commits may re-arm detection.
+export class NotStoredError extends Error {
+  constructor(reason,message,cause){
+    super(message,{cause})
+    this.reason=reason
+  }
+}
+
+export function pressure(count,bytes){
+  if(count>=capacity.count||bytes>=capacity.bytes)return 'full'
+  if(count>=capacity.count*.9||bytes>=capacity.bytes*.9)return 'near'
+  return 'normal'
+}
+
+function admissionFailure(count,bytes,size,free){
+  if(count>=capacity.count || bytes+size>capacity.bytes)return new NotStoredError('capacity','待传队列已满，请恢复连接或处理待传照片')
+  if(free-size<capacity.reserve)return new NotStoredError('reserve','本机可用空间不足，请腾出空间')
   return null
+}
+
+export function admission(count,bytes,size,free=Infinity){
+  return admissionFailure(count,bytes,size,free)?.message??null
 }
 
 export function receiptAction(status,ack,key,phone){
@@ -30,15 +48,20 @@ export function nextAttempt(attempt,retryAfter=0){
 
 const expired=(record,now)=>now-(record.queuedAt??record.captured)>=capacity.ttl
 export function selectPending(records,now){
-  let ready,wait=Infinity,held=0,reason='',oldest=0
+  let ready,wait=Infinity,held=0,reason='',oldest=0,bytes=0,retrying=0,uncertain=0
   for(const r of records){
+    bytes+=r.blob?.size??0
     if(r.captured>0&&(!oldest||r.captured<oldest))oldest=r.captured
     const blocked=r.blocked||(expired(r,now)?'超过 7 天，停止自动补传':'')
     if(blocked){held++;reason ||= blocked}
-    else if(r.next>now)wait=Math.min(wait,r.next-now)
-    else if(!ready || (r.next||0)<(ready.next||0))ready=r
+    else {
+      if(r.attempts>0)retrying++
+      if(r.uncertain)uncertain++
+      if(r.next>now)wait=Math.min(wait,r.next-now)
+      else if(!ready || (r.next||0)<(ready.next||0))ready=r
+    }
   }
-  return {ready,wait,held,reason,oldest,count:records.length}
+  return {ready,wait,held,reason,oldest,count:records.length,bytes,retrying,uncertain,pressure:pressure(records.length,bytes)}
 }
 
 function openQueue(name) {
@@ -107,16 +130,19 @@ const blockedReason=status=>({
 
 export async function outbox({account,id,send,onSaved,denied,report}) {
   const db=await openQueue(queueName(account,id))
-  let running=false, retry, stopped=false, rerun=false, missed=0
+  let running=false, retry, stopped=false, rerun=false, missed=0, enqueued=0, confirmed=0
+  let lastMissedMs=null,lastMissedReason=null
   let stats={count:0,oldest:0},known=false
   const update=s=>{
-    stats={count:s.count,oldest:s.oldest}
+    const {ready,...summary}=s
+    stats=summary
     known=true
     const oldest=s.oldest?'，最早 '+new Date(s.oldest).toLocaleString():''
     const queue=s.count?'本机待传 '+s.count+' 张'+oldest:'本机无待传照片'
     const held=s.held?' · 需处理 '+s.held+' 张，'+s.reason:''
-    const pending=s.count>s.held?' · 等待服务器确认'+(!s.ready?'，稍后自动重试':''):''
-    report(queue+held+pending+(missed?' · 本页未保存 '+missed+' 张':''),s.count,s.held)
+    const pending=s.count>s.held?' · 等待服务器确认'+(!ready?'，稍后自动重试':''):''
+    const warning=s.pressure==='full'?' · 队列已满':s.pressure==='near'?' · 队列接近上限':''
+    report(queue+warning+held+pending+(missed?' · 本页未保存 '+missed+' 张':''),s.count,s.held)
   }
   function pause(){
     stopped=true
@@ -144,12 +170,17 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
       if(row.blocked)return
       if(action==='hold')value.blocked=blockedReason(status)
       else {
+        // Even a subsequent rate limit cannot resolve a previous lost reply.
+        if(!status||status===408||status>=500)value.uncertain=true
         value.attempts=(row.attempts||0)+1
         value.next=Date.now()+nextAttempt(value.attempts-1,result?.retryAfter||0)
       }
       store.put(value,slot)
     })
-    if(saved&&!stopped)onSaved(ack,item.kind,item.runID)
+    if(saved){
+      confirmed++
+      if(!stopped)onSaved(ack,item.kind,item.runID)
+    }
   }
   async function flush(){
     if(stopped)return
@@ -181,16 +212,19 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
   }
   async function enqueue(record){
     if(stopped)throw Error('待传已暂停，请重新授权')
+    let snapshot
     try{
       const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
       const queuedAt=Date.now()
       async function persist(blob){
         const free=await remainingSpace()
-        await inspect(db,(store,rows)=>{
+        snapshot=await inspect(db,(store,rows)=>{
           const bytes=rows.reduce((sum,r)=>sum+r.blob.size,0)
-          const issue=admission(rows.length,bytes,blob.size,free)
-          if(issue)throw Error(issue)
-          store.add({...record,key,queuedAt,blob})
+          const failure=admissionFailure(rows.length,bytes,blob.size,free)
+          if(failure)throw failure
+          const item={...record,key,queuedAt,blob}
+          store.add(item)
+          return selectPending([...rows,item],Date.now())
         })
       }
       try{await persist(record.blob)}
@@ -201,11 +235,17 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
         const data=await record.blob.arrayBuffer()
         await persist({data,size:data.byteLength,type:record.blob.type})
       }
-      report('已在本机保存，等待服务器确认',stats.count+1)
     }catch(err){
+      const failure=err instanceof NotStoredError?err:new NotStoredError('write','本机写入失败，请检查浏览器存储空间',err)
       missed++
-      throw err
-    }finally{flush()}
+      lastMissedMs=Date.now()
+      lastMissedReason=failure.reason
+      flush()
+      throw failure
+    }
+    // A notification error after commit must never trigger a second capture.
+    enqueued++
+    try{if(!stopped)update(snapshot)}finally{flush()}
   }
   async function discard(heldOnly){
     await inspect(db,(store,rows)=>{
@@ -218,5 +258,11 @@ export async function outbox({account,id,send,onSaved,denied,report}) {
   window.addEventListener('pageshow',flush)
   flush()
   return {enqueue,discard,pause,get stats(){return stats},
-    get diagnostics(){return {pending:known?stats.count:null,oldestMs:known&&stats.oldest?stats.oldest:null,missed}}}
+    get diagnostics(){
+      return {pending:known?stats.count:null,oldestMs:known&&stats.oldest?stats.oldest:null,
+        held:known?stats.held:null,awaiting:known?stats.count-stats.held:null,
+        retrying:known?stats.retrying:null,uncertain:known?stats.uncertain:null,
+        queuedBytes:known?stats.bytes:null,pressure:known?stats.pressure:null,
+        enqueued,confirmed,missed,lastMissedMs,lastMissedReason}
+    }}
 }

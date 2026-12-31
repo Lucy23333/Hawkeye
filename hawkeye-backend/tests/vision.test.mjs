@@ -113,7 +113,7 @@ test('24 simulated hours: one event per visit, no accumulation while occupied',(
   }
 })
 
-import {queueName, receiptAction, nextAttempt, admission, capacity, selectPending} from '../web/vision/outbox.mjs'
+import {pressure, queueName, receiptAction, nextAttempt, admission, capacity, selectPending} from '../web/vision/outbox.mjs'
 import {cameraMode} from '../web/vision/health.mjs'
 
 test('queue keys isolate accounts and devices while reusing existing phone data',()=>{
@@ -487,4 +487,50 @@ test('equal-cost assignments use the exclusive box first and preserve point indi
     assert.equal(alerts[0].point_index,reverse?0:1)
     assert.equal(points[alerts[0].point_index].x,(320+40*direction)/640)
   }
+})
+
+test('pressure uses both limits and separates blocked, retrying and unsent photos',()=>{
+  assert.equal(pressure(44,0),'normal')
+  assert.equal(pressure(45,0),'near')
+  assert.equal(pressure(50,0),'full')
+  assert.equal(pressure(1,Math.ceil(.9*capacity.bytes)),'near')
+  assert.equal(pressure(1,capacity.bytes),'full')
+  assert.equal(admission(49,capacity.bytes-1,1,capacity.reserve+1),null)
+  const row={captured:1,blob:{size:42}}
+  const s=selectPending([row,{...row,attempts:1,next:100},{...row,blocked:'review',attempts:2}],10)
+  assert.equal(s.count,3)
+  assert.equal(s.held,1)
+  assert.equal(s.retrying,1)
+  assert.equal(s.bytes,126)
+  assert.equal(s.ready,row)
+})
+
+test('a missed regional write requires fresh confirmation, cooldown and dwell',()=>{
+  const p=new Presence(true,3000)
+  const trigger=times=>times.filter(ms=>p.observe(1,ms))
+  assert.deepEqual(trigger([0,1000,3000]),[3000])
+  p.retryAfterMiss(8000)
+  assert.deepEqual(trigger([3500,5000,7000]),[])
+  p.interrupt()
+  assert.deepEqual(trigger([8000,9000,10000,11000,12000]),[11000])
+  p.retryAfterMiss(17000)
+  for(const ms of [12500,15000,17500])assert.equal(p.observe(0,ms),false)
+  assert.deepEqual(trigger([18000,20000,21000]),[21000])
+})
+
+test('re-arm only the affected track and never reconstruct a departed target',()=>{
+  const t=new Tracker({strict:true,dwellMs:1000})
+  const boxes=[100,400].map(x=>({x,y:100,w:80,h:200,score:.95}))
+  const observe=(ms,visible=boxes)=>t.observe({seq:ms+1,ms,width:640,height:640,boxes:visible}).alerts
+  observe(0);observe(500)
+  const first=observe(1000)
+  assert.equal(first.length,2)
+  const id=first[0].track_id
+  assert.ok(t.retryAfterMiss(id,6000))
+  for(const ms of [1500,2500,3500,4500,5500])assert.deepEqual(observe(ms),[])
+  const retry=observe(6000)
+  assert.deepEqual(retry.map(a=>a.track_id),[id])
+  assert.ok(retry[0].samples.every(s=>s.ms>1000))
+  observe(6500,[]);observe(8500,[])
+  assert.ok(!t.retryAfterMiss(id,13500))
 })

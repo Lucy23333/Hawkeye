@@ -61,6 +61,13 @@ export class Presence {
     this.required = strict ? 3 : 2
     this.interrupt()
   }
+  // Reconfirm from fresh observations only after a definite local write failure.
+  retryAfterMiss(retryAt) {
+    this.occupied = false
+    this.hits = 0
+    this.since = undefined
+    this.retryAt = retryAt
+  }
   observe(count, time) {
     if (time - this.previous > 3000) this.interrupt()
     this.previous = time
@@ -68,13 +75,17 @@ export class Presence {
       this.hits = 0
       this.since = undefined
       this.emptySince ??= time
-      if (time - this.emptySince >= 5000) this.occupied = false
+      if (time - this.emptySince >= 5000) {
+        this.occupied = false
+        this.retryAt = undefined
+      }
       return false
     }
     this.emptySince = undefined
     if (this.occupied) return false
     this.since ??= time
-    if (++this.hits < this.required || time - this.since < this.dwellMs) return false
+    if (++this.hits < this.required || time - this.since < this.dwellMs || time < (this.retryAt ?? 0)) return false
+    this.retryAt = undefined
     this.occupied = true
     return true
   }

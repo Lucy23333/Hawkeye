@@ -5,7 +5,7 @@ import {appendFile,writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
-import {cameraContext,checkFixture,loginCamera,openCamera,origin} from './monitor-browser.mjs'
+import {cameraContext,checkFixture,loginCamera,openCamera,origin,queuedEvidence} from './monitor-browser.mjs'
 import {createRun} from './output.mjs'
 
 const {chromium}=createRequire(import.meta.url)('playwright-core')
@@ -15,26 +15,10 @@ const columns=['step','now','mode','frameMs','inferenceMs','lastFrameMs','lastIn
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
 const expected=[]
 
-// Inspect the one queue in this fresh context. Do not retain the JPEG or account.
 async function queued(camera){
-  return camera.evaluate(async()=>{
-    const names=await indexedDB.databases()
-    if(names.length!==1)throw Error('expected one device queue')
-    const read=req=>new Promise((resolve,reject)=>{
-      req.onsuccess=()=>resolve(req.result)
-      req.onerror=()=>reject(req.error)
-    })
-    const db=await read(indexedDB.open(names[0].name))
-    try{
-      const rows=await read(db.transaction('frames').objectStore('frames').getAll())
-      if(!rows.length)return null
-      if(rows.length!==1)throw Error('unexpected queue length')
-      const {key,captured,blob}=rows[0]
-      const bytes=blob.data??await blob.arrayBuffer()
-      const hash=await crypto.subtle.digest('SHA-256',bytes)
-      return {key,captured,sha256:Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')}
-    }finally{db.close()}
-  })
+  const rows=await queuedEvidence(camera)
+  assert.ok(rows.length<=1)
+  return rows[0]??null
 }
 
 function stationary(before,after){

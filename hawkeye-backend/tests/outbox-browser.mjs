@@ -69,3 +69,45 @@ test('Chrome IndexedDB isolates broken captures and keeps accepting new ones',as
   const source=await readFile(new URL('../web/vision/outbox.mjs',import.meta.url))
   await runChrome('<body></body>',new Map([['/outbox.mjs',source]]),exercise)
 })
+
+async function race(){
+  const {outbox,queueName,NotStoredError}=await import('/outbox.mjs')
+  const check=(ok,message)=>{if(!ok)throw Error(message)}
+  Object.defineProperty(navigator,'onLine',{value:false})
+  const account='synthetic',id='RACE'
+  const open=indexedDB.open(queueName(account,id),1)
+  open.onupgradeneeded=()=>open.result.createObjectStore('frames',{autoIncrement:true})
+  const read=req=>new Promise((resolve,reject)=>{
+    req.onsuccess=()=>resolve(req.result)
+    req.onerror=()=>reject(req.error)
+  })
+  const db=await read(open)
+  const record={kind:'manual',captured:Date.now(),blob:new Blob(['abc'],{type:'image/jpeg'})}
+  const tx=db.transaction('frames','readwrite')
+  for(let i=1;i<=49;i++)tx.objectStore('frames').add({...record,key:i.toString(16).padStart(32,'0')})
+  await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+  const options={account,id,report(){}}
+  const first=await outbox(options),second=await outbox(options)
+  const results=await Promise.allSettled([first.enqueue(record),second.enqueue(record)])
+  const failures=results.filter(r=>r.status==='rejected')
+  check(failures.length===1&&failures[0].reason instanceof NotStoredError&&failures[0].reason.reason==='capacity','last slot race')
+  const rows=await read(db.transaction('frames').objectStore('frames').getAll())
+  check(rows.length===50&&new Set(rows.map(r=>r.key)).size===50,'overflow or overwrite')
+  check(first.diagnostics.missed+second.diagnostics.missed===1,'incorrect failure count')
+  db.close()
+
+  // Throw only after a committed insert. This must never be a write failure.
+  let fail=true
+  const queue=await outbox({...options,id:'REPORT',report(_,count){
+    if(count&&fail){fail=false;throw Error('report failed')}
+  }})
+  let error
+  try{await queue.enqueue(record)}catch(e){error=e}
+  check(error?.message==='report failed'&&!(error instanceof NotStoredError),'false write failure')
+  check(queue.diagnostics.missed===0&&queue.diagnostics.pending===1,'lost committed row')
+}
+
+test('Chrome serializes two writers at 49/50 and separates post-commit errors',async()=>{
+  const source=await readFile(new URL('../web/vision/outbox.mjs',import.meta.url))
+  await runChrome('<body></body>',new Map([['/outbox.mjs',source]]),race)
+})

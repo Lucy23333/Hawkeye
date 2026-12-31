@@ -90,3 +90,23 @@ node tests/performance/health-report.mjs ../local/performance/health-fault-运�
 每轮在本机 local/performance/recovery- 开头的目录保留 experiment.json、逐步写入的 events.csv 与通过浏览器断言后的 summary.json。时刻用 Unix 毫秒，空值表示无对应证据。detectMs − injectMs 为观察中断耗时，recoveredMs − actionMs 为恢复耗时。会话的 injectMs 用登录请求开始加 15 秒估算，到期时刻落在登录请求起止各加 15 秒的区间内。firstRejectedMs 与 rejectedBeatMs 分别记录独立查询和采集页心跳首次收到拒绝的时刻。confirmedMs 为核对完队列和原图的时刻。重开页面的计数从头开始。
 
 短会话测的是服务端拒绝和下一次心跳的响应，过期后可能短暂继续本地推理。模拟可见性和视频轨道事件不能验证真实标签调度、锁屏、休眠、拔插或长期可用性。
+
+## 队列容量、写入与回执
+
+从后端目录单独运行 `bash tests/mac-acceptance.sh --queue`，环境与恢复专项相同，使用普通会话。每轮独立设备、Chrome 上下文及 IndexedDB。画面来自 720p 画布，测试 Worker 返回空场或固定人员框，目标 2 Hz，右半区、三次命中、停留 3 秒。验证实际网页逻辑、JPEG 编码、浏览器存储和临时 Go/MySQL 服务。模型准确率、真实硬盘耗尽和意外断电另验。
+
+| 场景 | 预期 |
+| --- | --- |
+| normal | 持续占用，抓拍确认一次 |
+| reserve | 模拟浏览器估算空间不足。清除限制后，同一区域有新证据才补拍 |
+| abort | 逐人模式首次写入主动中止真实事务，原记录不存在。同一轨迹重新积累证据后补拍 |
+| full | 只模拟队列离线，手动存 50 张，检查第 44、45、50 张的状态和预览暂停。自动抓拍被拒，逐张检查旧记录未变。恢复后补传 50 张，核对原图，恢复预览，持续占用再拍 1 张 |
+| lost | 第一条上传已入库，拦下回执。使用原请求号、原图和原时间重试，重复回执指向原事件，持续占用仍只有 1 条事件 |
+| held | 模拟 409，保留需人工处理的照片，观察超过 5 秒后仍无自动重发。脚本只在这个临时上下文确认清除，计作手动丢弃 |
+
+明确写入失败后，首个补拍需重新满足确认和停留条件。测试窗口要求约 5～12 秒，给逐人模式的帧时刻取整留 2 毫秒误差。触发依据为单调时钟。六轮总计应有 55 个不同事件及对应回执。以最后的 `queue database reconciliation PASS` 为准，核对设备、事件、请求编号和抓拍毫秒。另用 `node --test tests/vision.test.mjs tests/outbox-browser.mjs` 检查字节阈值、两条连接争最后一个位置、提交后提示异常等边界。
+
+每轮在 local/performance/queue- 开头的目录写入 experiment.json、events.csv 和 summary.json。原始请求号和图片仅在临时环境用于比对。诊断快照按最近一次队列检查统计，读取失败时队列值留空。
+
+- pending 包括 awaiting 和 held。前者等待自动送达，后者需人工处理。retrying 是 awaiting 中已登记重试的部分。uncertain 是其中曾遇到无回复、408 或服务端错误而无法确认结果的部分。初次请求仍在途时不计入重试。各子集不能相加。
+- enqueued、confirmed 和 missed 分别累计本页成功入队、凭匹配回执移除、明确入队失败的次数。恢复旧队列时确认数可超过本页入队数。手动清除不计确认。lastMissedMs 和 lastMissedReason 保存本页最近一次入队失败的时间与类别。失败计数按尝试统计，无法据此推算漏掉的人数。预览、编码前中止与兼容直传不计入队列。

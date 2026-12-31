@@ -70,7 +70,7 @@ export async function openPages(browser){
   return {context,desk,camera}
 }
 
-export async function openCamera(context,device){
+export async function openCamera(context,device,prepare){
   const camera=await context.newPage()
   await camera.addInitScript(fixture,baseline.sampling)
   await camera.goto(origin+'/camera?id='+encodeURIComponent(device))
@@ -90,9 +90,31 @@ export async function openCamera(context,device){
   await camera.locator('#strict').check()
   await camera.locator('#dwell').selectOption('3')
   await camera.locator('#zone').selectOption('right')
+  if(prepare)await prepare(camera)
   await camera.locator('#start').click()
   await camera.waitForFunction(warmup=>window.snapshot().accepted>=warmup,baseline.sampling.warmup)
   return camera
+}
+
+// Only the synthetic device database exists in each isolated context.
+export async function queuedEvidence(camera){
+  return camera.evaluate(async()=>{
+    const names=await indexedDB.databases()
+    if(names.length!==1)throw Error('expected one device queue')
+    const read=req=>new Promise((resolve,reject)=>{
+      req.onsuccess=()=>resolve(req.result)
+      req.onerror=()=>reject(req.error)
+    })
+    const db=await read(indexedDB.open(names[0].name))
+    try{
+      const rows=await read(db.transaction('frames').objectStore('frames').getAll())
+      return Promise.all(rows.map(async({blob,key,captured})=>{
+        const hash=await crypto.subtle.digest('SHA-256',blob.data??await blob.arrayBuffer())
+        const sha=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')
+        return {key,captured,sha256:sha}
+      }))
+    }finally{db.close()}
+  })
 }
 
 // A separate synthetic detector request tests delivery even in an empty scene.
