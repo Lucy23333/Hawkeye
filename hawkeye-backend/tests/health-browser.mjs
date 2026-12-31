@@ -141,6 +141,27 @@ async function exercise(){
   track.dispatchEvent(new Event('ended'))
   const ended=await pulse('stalled')
   check(ended.last_frame_ms===degraded.last_frame_ms,'lost last frame at disconnect')
+  navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('denied','NotAllowedError')}
+  el('start').click()
+  await wait(()=>el('notice').textContent.includes('NotAllowedError'),'denied restart')
+  const retry=await pulse('stalled')
+  check(retry.last_frame_ms===ended.last_frame_ms&&el('snap').disabled,'failed retry erased the outage')
+  // A different login can also arrive while the permission dialog is open.
+  navigator.mediaDevices.getUserMedia=async()=>{
+    document.cookie='csrf=replaced'
+    const stream=source.captureStream(12)
+    track=stream.getVideoTracks()[0]
+    return stream
+  }
+  el('start').click()
+  await wait(()=>el('start').disabled,'changed session during camera permission')
+  check(track.readyState==='ended'&&!document.querySelector('video').srcObject,'kept unauthorized stream')
+  // Exercise the earlier guard independently of the disabled button.
+  el('start').disabled=false
+  let opened=false
+  navigator.mediaDevices.getUserMedia=async()=>{opened=true;throw Error()}
+  el('start').click()
+  check(!opened&&el('start').disabled,'old tab opened camera after identity changed')
 }
 
 test('Chrome reports frame and inference interruptions, pause, recovery and final queue drain',async()=>{

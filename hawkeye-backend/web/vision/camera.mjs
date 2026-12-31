@@ -556,10 +556,13 @@ function stop() {
 
 start.onclick = async () => {
   if (current) { stop(); return }
+  if (!mobile && csrf()!==pinned) return queue?queue.pause():denied()
   if (!/^[\w:-]{1,50}$/.test(id)) return tell('请检查设备编号',true)
   if (!navigator.mediaDevices?.getUserMedia) return tell('请用 HTTPS 或本机 localhost 打开，并允许摄像头访问。',true)
   const bounds = readZone()
   if (bounds === false) return tell('预警范围无效，请检查四个边界。',true)
+  // A denied attempt to reopen a disconnected camera is still an outage.
+  const outage=disconnected
   disconnected=null
   const run = current = {id:Date.now(),saved:0,lastResult:0,lastFrame:0,frames:0,loading:auto.checked,
     waitingSince:Date.now(),requests:new Set(),zone:bounds,revision:0,
@@ -582,6 +585,7 @@ start.onclick = async () => {
     }})
     if (current !== run) {stream.getTracks().forEach(t=>t.stop());return}
     run.stream = stream
+    if (!mobile && csrf()!==pinned) return queue?queue.pause():denied()
     stream.getVideoTracks()[0].onended = ()=>{
       if (current !== run) return
       disconnected={lastFrame:run.lastFrame,lastResult:run.lastResult}
@@ -603,6 +607,7 @@ start.onclick = async () => {
     if (auto.checked) watch(run)
   } catch (error) {
     if (current !== run) return
+    disconnected=outage
     stop()
     tell('无法开启摄像头，请检查权限和设备占用。'+error.name,true)
   }

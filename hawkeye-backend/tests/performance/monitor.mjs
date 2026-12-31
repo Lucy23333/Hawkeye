@@ -1,30 +1,20 @@
 // Run only via tests/mac-acceptance.sh --monitor in a disposable Mac fixture.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
-import {createHash} from 'node:crypto'
-import {appendFile,readFile,statfs,writeFile} from 'node:fs/promises'
+import {appendFile,statfs,writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {promisify} from 'node:util'
-import {baseline} from './baseline.mjs'
 import {createRun} from './output.mjs'
 import {classify,policy,rates} from './health.mjs'
 import {metrics,health,readReport} from './health-report.mjs'
-import {origin,openPages,delivery} from './monitor-browser.mjs'
+import {origin,openPages,delivery,checkFixture} from './monitor-browser.mjs'
 
 const {chromium}=createRequire(import.meta.url)('playwright-core')
 const env=process.env
-assert.equal(env.HAWKEYE_MAC_FIXTURE,'1')
-assert.equal(env.HAWKEYE_ADDR,'127.0.0.1:18081')
-assert.equal(env.HAWKEYE_AI_MODE,'off')
-assert.equal(env.DING_WEBHOOK,'')
-assert.equal(env.HAWKEYE_ARMED_HOURS,'always')
-assert.match(process.cwd(),/^\/private\/tmp\/hk-suite\.[\w]+$/)
-assert.equal(env.HAWKEYE_DSN,'root@unix('+process.cwd()+'/sql.sock)/stage_ci?parseTime=true&loc=UTC')
+await checkFixture()
 assert.match(env.HAWKEYE_SERVER_PID,/^\d+$/)
-const model=await readFile(new URL('../../web/vision/yolov8n.onnx',import.meta.url))
-assert.equal(createHash('sha256').update(model).digest('hex'),baseline.modelSHA256)
 
 async function resources(){
   const {stdout}=await promisify(execFile)('/bin/ps',['-p',env.HAWKEYE_SERVER_PID,'-o','ppid=,rss=,%cpu=,comm='],

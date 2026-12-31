@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
 import {baseline} from './baseline.mjs'
 import {policy} from './health.mjs'
 
 export const origin='http://127.0.0.1:18081'
+
+export async function checkFixture(){
+  const env=process.env
+  assert.equal(env.HAWKEYE_MAC_FIXTURE,'1')
+  assert.equal(env.HAWKEYE_ADDR,'127.0.0.1:18081')
+  assert.equal(env.HAWKEYE_AI_MODE,'off')
+  assert.equal(env.DING_WEBHOOK,'')
+  assert.equal(env.HAWKEYE_ARMED_HOURS,'always')
+  assert.match(process.cwd(),/^\/private\/tmp\/hk-suite\.[\w]+$/)
+  assert.equal(env.HAWKEYE_DSN,'root@unix('+process.cwd()+'/sql.sock)/stage_ci?parseTime=true&loc=UTC')
+  const model=await readFile(new URL('../../web/vision/yolov8n.onnx',import.meta.url))
+  assert.equal(createHash('sha256').update(model).digest('hex'),baseline.modelSHA256)
+}
 
 // Install before camera.mjs. Only the synthetic canvas can supply frames.
 // A fault can suppress a single real Worker reply without pausing the video.
@@ -32,19 +47,33 @@ function fixture({width,height,sourceHz,shade}){
   }
 }
 
-export async function openPages(browser){
+export async function cameraContext(browser){
   const context=await browser.newContext({permissions:[],serviceWorkers:'block'})
   context.setDefaultTimeout(12000)
   await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
+  return context
+}
+
+export async function loginCamera(context){
   const login=await context.request.post(origin+'/login',{maxRedirects:0,
     data:{username:'testadmin',password:process.env.ADMIN_PASS}})
   assert.equal(login.status(),200)
+}
+
+export async function openPages(browser){
+  const context=await cameraContext(browser)
+  await loginCamera(context)
   const desk=await context.newPage()
   await desk.goto(origin+'/app')
   await desk.waitForSelector('#live.online')
+  const camera=await openCamera(context,'HEALTH-CAMERA')
+  return {context,desk,camera}
+}
+
+export async function openCamera(context,device){
   const camera=await context.newPage()
   await camera.addInitScript(fixture,baseline.sampling)
-  await camera.goto(origin+'/camera?id=HEALTH-CAMERA')
+  await camera.goto(origin+'/camera?id='+encodeURIComponent(device))
   await camera.evaluate(async()=>{
     const {cameraDiagnostics,sampleEvents}=await import('/vision/camera.mjs')
     const counts={accepted:0,failed:0,stale:0,interrupted:0}
@@ -63,7 +92,7 @@ export async function openPages(browser){
   await camera.locator('#zone').selectOption('right')
   await camera.locator('#start').click()
   await camera.waitForFunction(warmup=>window.snapshot().accepted>=warmup,baseline.sampling.warmup)
-  return {context,desk,camera}
+  return camera
 }
 
 // A separate synthetic detector request tests delivery even in an empty scene.

@@ -72,3 +72,21 @@ bash tests/mac-acceptance.sh --monitor
 ```sh
 node tests/performance/health-report.mjs ../local/performance/health-fault-运行编号
 ```
+
+## 会话到期、后台与相机恢复
+
+在 Mac 上单独运行 `bash tests/mac-acceptance.sh --recovery`。依赖与端口同监测专项，另需 Python 3。Go 构建使用临时 overlay，仅把此次隔离服务的登录有效期缩到 15 秒，浏览器 Cookie 仍为 24 小时。若被覆盖的赋值语句变化，脚本退出，需先核对新实现。常规构建、系统时钟和已有实例不变。
+
+四轮各用独立的 Chrome 上下文、设备编号与合成画布，加载本地模型。正常轮前台手动抓拍一次。故障轮分别恢复到新帧和新推理后核对抓拍，脚本模拟需要人操作的步骤。
+
+| 故障 | 检查与干预 |
+| --- | --- |
+| 后台 | 模拟 document.hidden 与 visibilitychange，要求 1.5 秒内观察到暂停，心跳响应 204。保持 3.5 秒，时间戳与推理计数不前进，手动抓拍无效。回到前台先等新画面，自动恢复 |
+| 断流 | 停止画布轨道并派发 ended，1.5 秒内观察到中断。首次重开模拟权限被拒，仍保留中断和历史时间。再次手动启动 |
+| 到期 | 模拟浏览器离线提示，先存一张，心跳仍走回环。到期前确认会话有效，之后 1.5 秒内查到 401，要求 11.5 秒内心跳被拒且页面停采。原账号重新登录，旧页仍禁用。重开同一设备页面补传，再手动启动 |
+
+恢复期限为从干预开始到观察到有效新帧及推理的 8 秒。每轮仅允许一次上传，核对四组事件、回执、请求编号与抓拍时间，读取原图。到期轮另比对入队与取回 JPEG 的 SHA-256。脚本最后输出 `Recovery database reconciliation PASS` 才表示数据库核对通过。
+
+每轮在本机 local/performance/recovery- 开头的目录保留 experiment.json、逐步写入的 events.csv 与通过浏览器断言后的 summary.json。时刻用 Unix 毫秒，空值表示无对应证据。detectMs − injectMs 为观察中断耗时，recoveredMs − actionMs 为恢复耗时。会话的 injectMs 用登录请求开始加 15 秒估算，到期时刻落在登录请求起止各加 15 秒的区间内。firstRejectedMs 与 rejectedBeatMs 分别记录独立查询和采集页心跳首次收到拒绝的时刻。confirmedMs 为核对完队列和原图的时刻。重开页面的计数从头开始。
+
+短会话测的是服务端拒绝和下一次心跳的响应，过期后可能短暂继续本地推理。模拟可见性和视频轨道事件不能验证真实标签调度、锁屏、休眠、拔插或长期可用性。

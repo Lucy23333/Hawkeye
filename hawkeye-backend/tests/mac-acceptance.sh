@@ -7,8 +7,11 @@ demo=0
 studio=0
 timing=0
 health=0
+recovery=0
 if [[ $# == 1 && $1 == --demo ]]; then
   demo=1
+elif [[ $# == 1 && $1 == --recovery ]]; then
+  recovery=1
 elif [[ $# == 1 && $1 == --monitor ]]; then
   health=1
 elif [[ $# == 1 && $1 == --timing ]]; then
@@ -17,7 +20,7 @@ elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--recovery]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -58,8 +61,25 @@ if ((demo)); then
     node "tests/$batch.mjs"
   done
 fi
-go build -mod=vendor -o "$work/hawkeye" ./cmd/server
-if ((!studio && !timing && !health)); then
+build=(-mod=vendor)
+if ((recovery)); then
+  # Shorten only the disposable server session. Keep cookie lifetime and the checkout intact.
+  python3 -B - "$work" <<'PYCODE'
+import json, sys
+from pathlib import Path
+work = Path(sys.argv[1])
+src = Path("internal/handlers/handlers.go").resolve()
+code = src.read_text()
+line = "s.Expires = now.Add(sessionTTL)"
+assert code.count(line) == 1
+dst = work / "handlers.go"
+dst.write_text(code.replace(line, "s.Expires = now.Add(15 * time.Second)"))
+(work / "overlay.json").write_text(json.dumps({"Replace": {str(src): str(dst)}}))
+PYCODE
+  build+=(-overlay="$work/overlay.json")
+fi
+go build "${build[@]}" -o "$work/hawkeye" ./cmd/server
+if ((!studio && !timing && !health && !recovery)); then
   go build -mod=vendor -o "$work/relay" ./cmd/relay
   go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
 fi
@@ -82,14 +102,24 @@ check_timing() {
   test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
   test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id AND c.device_id=e.device_id WHERE e.device_id LIKE 'TIMING-%'")" = 20
 }
-if ((studio || timing || health)); then
+if ((studio || timing || health || recovery)); then
   export HAWKEYE_ACCESS_CONTROL=1
-  if ((timing || health)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
+  if ((timing || health || recovery)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
   export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
   ./hawkeye >server.log 2>&1 &
   server=$!
   curl --noproxy '*' --retry 6 --retry-connrefused -fsS http://127.0.0.1:18081/health >/dev/null
   kill -0 "$server"
+  if ((recovery)); then
+    HAWKEYE_MONITOR_GO="$(go env GOVERSION)" HAWKEYE_MONITOR_MYSQL="$(query 'SELECT VERSION()')" \
+      node "$src/tests/performance/recovery.mjs"
+    test "$(query 'SELECT COUNT(*) FROM events')" = 4
+    test "$(query 'SELECT COUNT(*) FROM capture_receipts')" = 4
+    query 'SELECT e.device_id, e.id, LOWER(HEX(c.request_id)), c.captured_ms FROM events e JOIN capture_receipts c ON c.event_id=e.id AND c.device_id=e.device_id ORDER BY e.id' >actual.tsv
+    cmp expected.tsv actual.tsv
+    echo 'Recovery database reconciliation PASS'
+    exit 0
+  fi
   if ((health)); then
     HAWKEYE_SERVER_PID="$server" HAWKEYE_MONITOR_GO="$(go env GOVERSION)" HAWKEYE_MONITOR_MYSQL="$(query 'SELECT VERSION()')" \
       node "$src/tests/performance/monitor.mjs" &
