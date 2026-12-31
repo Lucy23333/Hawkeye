@@ -7,6 +7,8 @@ demo=0
 studio=0
 timing=0
 health=0
+soak=0
+interrupt=0
 recovery=0
 queue=0
 clock=0
@@ -18,6 +20,17 @@ elif [[ $# == 1 && $1 == --queue ]]; then
   queue=1
 elif [[ $# == 1 && $1 == --recovery ]]; then
   recovery=1
+elif [[ $# == 2 && $1 == --soak ]]; then
+  if [[ ! $2 =~ ^[1-9][0-9]{1,4}$ ]] || (( $2 < 60 || $2 > 93600 || $2 % 10 != 0 )); then
+    echo 'Use 60..93600 seconds in multiples of 10' >&2
+    exit 2
+  fi
+  health=1
+  soak=$2
+elif [[ $# == 1 && $1 == --soak-stop ]]; then
+  health=1
+  soak=60
+  interrupt=1
 elif [[ $# == 1 && $1 == --monitor ]]; then
   health=1
 elif [[ $# == 1 && $1 == --timing ]]; then
@@ -26,7 +39,7 @@ elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--recovery|--queue|--clock]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--soak SECONDS|--soak-stop|--recovery|--queue|--clock]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -147,11 +160,18 @@ if ((studio || timing || health || recovery || queue)); then
     exit 0
   fi
   if ((health)); then
+    args=("$src/tests/performance/monitor.mjs")
+    if ((soak)); then args+=("$soak"); fi
+    if ((interrupt)); then args+=(stop); fi
     HAWKEYE_SERVER_PID="$server" HAWKEYE_MONITOR_GO="$(go env GOVERSION)" HAWKEYE_MONITOR_MYSQL="$(query 'SELECT VERSION()')" \
-      node "$src/tests/performance/monitor.mjs" &
+      node "${args[@]}" &
     monitor=$!
     # Only this shell owns and stops its disposable child, never an external PID.
-    while kill -0 "$monitor" 2>/dev/null; do
+    while ((!soak || interrupt)) && kill -0 "$monitor" 2>/dev/null; do
+      if ((interrupt)) && [[ -f stop-after-flush ]]; then
+        kill -TERM "$monitor"
+        break
+      fi
       if [[ -f stop-monitor-server ]]; then
         kill "$server"
         wait "$server"
@@ -162,6 +182,15 @@ if ((studio || timing || health || recovery || queue)); then
     done
     wait "$monitor"
     monitor=""
+    if ((soak)); then
+      test "$(query 'SELECT COUNT(*) FROM events')" = "$((interrupt ? 2 : soak / 10))"
+      test "$(query 'SELECT COUNT(*) FROM capture_receipts')" = "$((interrupt ? 2 : soak / 10))"
+      query "SELECT e.id, LOWER(HEX(c.request_id)) FROM events e JOIN capture_receipts c
+        ON e.id=c.event_id AND e.device_id=c.device_id WHERE e.device_id='HEALTH-PROBE-SOAK' ORDER BY e.id" >actual.tsv
+      cmp expected.tsv actual.tsv
+      echo 'Soak database reconciliation PASS'
+      exit 0
+    fi
     test -z "$server"
     test "$(query "SELECT COUNT(*) FROM events WHERE device_id='HEALTH-CAMERA'")" = 1
     test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id WHERE e.device_id LIKE 'HEALTH-PROBE-%'")" = "$(cat probe-count)"

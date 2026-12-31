@@ -1,4 +1,4 @@
-// Run only via tests/mac-acceptance.sh --monitor in a disposable Mac fixture.
+// Run only via tests/mac-acceptance.sh in a disposable Mac fixture.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {appendFile,statfs,writeFile} from 'node:fs/promises'
@@ -8,6 +8,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {promisify} from 'node:util'
 import {createRun} from './output.mjs'
 import {classify,policy,rates} from './health.mjs'
+import {elapsed,extraMetrics,soakSlots,soakHTML} from './soak.mjs'
 import {metrics,health,readReport} from './health-report.mjs'
 import {origin,openPages,delivery,checkFixture} from './monitor-browser.mjs'
 
@@ -54,6 +55,7 @@ async function observe(pages,device,previous){
   const sample=rates(previous,page)
   const state=classify({...page,...sample,...server,...probe})
   const {mode,now,frameMs,inferenceMs,lastFrameMs,lastInferenceMs,pending,oldestMs,missed}=page||{}
+  const {hidden,held,queuedBytes,enqueued,confirmed,retrying,uncertain}=page||{}
   const detectorMs=sample.accepted?page.detectorMs:null
   const modelMs=sample.accepted?page.modelMs:null
   const oldestAgeMs=oldestMs&&page.now>=oldestMs?page.now-oldestMs:null
@@ -66,7 +68,7 @@ async function observe(pages,device,previous){
   else if(probe.probe!=='ok')reason='delivery'
   else if(usage.rssKiB==null||diskFreeBytes==null)reason='resource_missing'
   return {page,values:{...server,...usage,diskFreeBytes,...probe,...state,mode,now,frameMs,inferenceMs,lastFrameMs,lastInferenceMs,
-    ...sample,detectorMs,modelMs,pending,oldestMs,oldestAgeMs,missed,reason}}
+    hidden,held,queuedBytes,enqueued,confirmed,retrying,uncertain,...sample,detectorMs,modelMs,pending,oldestMs,oldestAgeMs,missed,reason}}
 }
 
 // Actions run after the preceding point. They never supply the observed status.
@@ -93,28 +95,38 @@ async function inject({camera,desk},slot){
   }
 }
 
-async function run(browser,fault){
+const stop=new AbortController()
+const durationSeconds=Number(process.argv[2])
+const interruptTest=process.argv[3]==='stop'
+async function run(browser,kind){
+  const fault=kind==='fault',soak=kind==='soak'
+  const slots=soak?soakSlots(process.argv[2]):fault?11:3
   const pages=await openPages(browser)
-  const kind=fault?'fault':'normal'
-  const slots=fault?11:3
   const first=await snapshot(pages.camera)
   assert.ok(first?.modelMs>0)
   const start=performance.now(),startMs=Date.now()
-  const {dir,save}=await createRun('health-'+kind,{kind,slots,startMs,policy,monitorVersion:1,
+  const {dir,save}=await createRun('health-'+kind,{kind,slots,startMs,policy,monitorVersion:soak?2:1,
+    ...(soak?{durationSeconds,loginMs:pages.loginMs,interruptTest,source:'canvas',sleepPolicy:'unchanged'}:{}),
     targetHz:2,tracking:false,chrome:browser.version(),
     go:env.HAWKEYE_MONITOR_GO,mysql:env.HAWKEYE_MONITOR_MYSQL})
-  const files=[['metrics.csv',metrics],['health.csv',health]]
+  const files=[['metrics.csv',soak?metrics.concat(extraMetrics):metrics],['health.csv',health]]
   for(const [name,columns] of files)await save(name,columns.join(',')+'\n')
-  let previous=first
+  const sinceStart=()=>soak?elapsed(Date.now()-startMs,performance.now()-start):performance.now()-start
+  let summary,previous=first
   const rows=[]
   try{
     for(let slot=1;slot<=slots;slot++){
-      const due=start+slot*policy.slotMs
+      const due=slot*policy.slotMs
       if(fault)await inject(pages,slot)
       // Force one actual missed deadline. Do not backfill it from a later probe.
       const extra=fault&&slot===8?policy.maxLagMs+300:0
-      await sleep(Math.max(0,Math.ceil(due+extra-performance.now())))
-      const lagMs=Math.round(performance.now()-due)
+      const wait=Math.ceil(due+extra-sinceStart())
+      if(wait>0){
+        try{await sleep(wait,null,{signal:stop.signal})}
+        catch(err){if(!stop.signal.aborted)throw err}
+      }
+      if(stop.signal.aborted)break
+      const lagMs=Math.max(0,Math.round(sinceStart()-due))
       const row={slot,plannedMs:startMs+slot*policy.slotMs,lagMs}
       if(lagMs>policy.maxLagMs){
         Object.assign(row,{capture:'unknown',inference:'unknown',service:'unknown',queue:'unknown',
@@ -122,7 +134,10 @@ async function run(browser,fault){
         previous=null
       }else{
         row.observedMs=Date.now()
-        const {page,values}=await observe(pages,'HEALTH-PROBE-'+kind+'-'+slot,previous)
+        row.wallDriftMs=Math.round(row.observedMs-startMs-(performance.now()-start))
+        // A fixed probe device avoids populating the dashboard with thousands of devices.
+        const device=soak?'HEALTH-PROBE-SOAK':'HEALTH-PROBE-'+kind+'-'+slot
+        const {page,values}=await observe(pages,device,previous)
         Object.assign(row,values)
         previous=page
       }
@@ -130,15 +145,32 @@ async function run(browser,fault){
       for(const [name,columns] of files){
         await appendFile(join(dir,name),columns.map(k=>row[k]??'').join(',')+'\n',{flush:true})
       }
-      console.log(kind,slot,row.reason,row.capture,row.inference,row.service,row.endToEnd)
+      if(!soak||slot%6===0||slot===slots||row.reason!=='ok')
+        console.log(kind,slot,row.reason,row.capture,row.inference,row.service,row.endToEnd)
+      if(soak&&interruptTest&&slot===2)await writeFile('stop-after-flush','',{flag:'wx'})
     }
   }finally{
-    const summary=await readReport(dir)
+    summary=await readReport(dir)
     await save('summary.json',JSON.stringify(summary,null,2)+'\n')
+    if(soak)await save('report.html',soakHTML(summary))
     await pages.context.close()
   }
-  const expected=fault?['ok','inference','ok','stalled','ok','queue','ok','late','idle','ok','service_down']:['ok','ok','ok']
-  assert.deepEqual(rows.map(r=>r.reason),expected)
+  if(soak){
+    assert.equal(stop.signal.aborted,interruptTest,'unexpected monitor stop')
+    assert.equal(rows.length,interruptTest?2:slots)
+    for(const row of rows){
+      for(const key of ['hidden','held','queuedBytes','enqueued','confirmed','retrying','uncertain','failed','stale','interrupted'])
+        assert.equal(row[key],0,'slot '+row.slot+' unexpected '+key)
+      assert.match(row.requestId,/^[a-f0-9]{32}$/)
+    }
+    assert.equal(summary.endToEnd.ok,rows.length)
+    assert.equal(summary.endToEnd.unknown,slots-rows.length)
+    assert.equal(summary.soak.missing,slots-rows.length)
+    const ids=rows.map(r=>[r.eventId,r.requestId].join('\t'))
+    await writeFile('expected.tsv',ids.join('\n')+'\n',{flag:'wx'})
+  }
+  if(fault)assert.deepEqual(rows.map(r=>r.reason),['ok','inference','ok','stalled','ok','queue','ok','late','idle','ok','service_down'])
+  else for(const row of rows)assert.equal(row.reason,'ok','slot '+row.slot)
   for(const r of rows){
     assert.equal(r.endToEnd,r.reason==='ok'?'ok':r.reason==='late'?'unknown':'down')
     if(r.service==='ok'){
@@ -162,10 +194,21 @@ async function run(browser,fault){
   return rows.filter(r=>r.probe==='ok').length
 }
 
-const browser=await chromium.launch({executablePath:env.CHROME_BIN,args:['--disable-background-networking','--no-proxy-server']})
+const continuous=process.argv.length>2
+if(continuous){
+  soakSlots(process.argv[2])
+  if(interruptTest)assert.equal(durationSeconds,60)
+  for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>stop.abort())
+}
+const browser=await chromium.launch({executablePath:env.CHROME_BIN,handleSIGINT:!continuous,handleSIGTERM:!continuous,args:['--disable-background-networking','--no-proxy-server']})
 try{
-  const normal=await run(browser,false)
-  const fault=await run(browser,true)
-  await writeFile('probe-count',String(normal+fault),{flag:'wx'})
-  console.log('Monitor PASS',normal,fault,'matched alerts')
+  if(continuous){
+    const count=await run(browser,'soak')
+    console.log(interruptTest?'Controlled interruption':'Continuous sample',count,'matched alerts')
+  }else{
+    const normal=await run(browser,'normal')
+    const fault=await run(browser,'fault')
+    await writeFile('probe-count',String(normal+fault),{flag:'wx'})
+    console.log('Monitor PASS',normal,fault,'matched alerts')
+  }
 }finally{await browser.close()}

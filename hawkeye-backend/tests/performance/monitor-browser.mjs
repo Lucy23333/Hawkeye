@@ -63,11 +63,12 @@ export async function loginCamera(context){
 export async function openPages(browser){
   const context=await cameraContext(browser)
   await loginCamera(context)
+  const loginMs=Date.now()
   const desk=await context.newPage()
   await desk.goto(origin+'/app')
   await desk.waitForSelector('#live.online')
   const camera=await openCamera(context,'HEALTH-CAMERA')
-  return {context,desk,camera}
+  return {context,desk,camera,loginMs}
 }
 
 export async function openCamera(context,device,prepare){
@@ -85,7 +86,7 @@ export async function openCamera(context,device,prepare){
         modelMs=r.modelMs
       }
     })
-    window.snapshot=()=>({...cameraDiagnostics(),...counts,detectorMs,modelMs})
+    window.snapshot=()=>({...cameraDiagnostics(),...counts,detectorMs,modelMs,hidden:Number(document.hidden)})
   })
   await camera.locator('#strict').check()
   await camera.locator('#dwell').selectOption('3')
@@ -146,7 +147,7 @@ export async function delivery(desk,device){
       if(ack.request_id!==request_id||ack.duplicate!==false||ack.rule?.status!=='alert')return {probe:'down'}
       while(!seen&&performance.now()-start<limit)await new Promise(resolve=>setTimeout(resolve,20))
       if(!seen||seen.id!==ack.id||seen.noticeDelayMs>limit)return {probe:'down'}
-      return {probe:'ok',eventId:ack.id,noticeMs:seen.noticeMs,noticeDelayMs:seen.noticeDelayMs}
+      return {probe:'ok',requestId:request_id,eventId:ack.id,noticeMs:seen.noticeMs,noticeDelayMs:seen.noticeDelayMs}
     }finally{watcher.disconnect()}
   },{device,limit:policy.probeMs})
 }

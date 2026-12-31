@@ -73,6 +73,30 @@ bash tests/mac-acceptance.sh --monitor
 node tests/performance/health-report.mjs ../local/performance/health-fault-运行编号
 ```
 
+## 合成连续运行与中断复核
+
+沿用独立监测的环境、采样规则和回环限制。每条命令单独运行，各自使用临时 MySQL、Go 和 Chrome。默认的 `--monitor` 仍执行上面的短正常轮和故障轮。持续时间以秒指定，范围 60 至 93600，必须是 10 的倍数。
+
+```sh
+node --test tests/performance/health.test.mjs
+bash tests/mac-acceptance.sh --soak 300
+bash tests/mac-acceptance.sh --soak-stop
+```
+
+- **正常轮**　预热后才开始计时。保持单页 720p 合成空场、实际 ONNX 推理和目标 2 Hz。每 10 秒向同一独立探测设备发一个全新编号的合成请求，避免设备数随时间增长。预警须在 3 秒内得到匹配回执与页面提示。结束时按事件及请求编号逐条查库，核对事件和回执总数。只有全部计划槽正常、每槽均有采用结果和资源数据、页面可见、无异常推理或意外抓拍等检查均满足，且出现 `Soak database reconciliation PASS` 才算正常轮通过。
+- **受控中断**　`--soak-stop` 计划 60 秒。第二对 CSV 行刷盘后，父脚本向自己的 Node 子进程发送 TERM。保留前两槽，后四槽共 40 秒计未知，核对两个事件及回执。它只验证中断处理。普通运行中途退出不算成功。意外强退后若缺少汇总文件，在两份 CSV 表头可用时按下方命令复算。
+- **计时**　每槽按固定起点排期。使用单调时钟与系统时钟已过时间的较大值，防止休眠后补跑过去的槽。时钟突然向前跳也可能产生超期，查看 wallDriftMs 核实。没有跨缺口补算速率。记录登录完成、计划起止、页面可见性和队列细分。脚本不更改休眠策略，不自动续期或重登。会话到期、浏览器停采、服务不可用时按观察到的状态记录，正常轮验收会失败。
+- **长窗**　按需将 300 换成 3600、28800、86400 或 93600。24 小时计划 8640 槽，26 小时 9360 槽。事先确认供电、休眠设置、磁盘和运行窗口。每个有效探测会在临时库写入事件及小图。脚本退出会清理临时实例，只保留本机实验目录。单测中的模拟一天只验证统计逻辑。
+
+运行目录位于仓库的 local/performance/health-soak-运行编号 下，包含 experiment.json、metrics.csv、health.csv、summary.json 和可直接打开的 report.html。后两项从已刷盘的配对行生成。只读复算命令如下，第二条输出完整 HTML。
+
+```sh
+node tests/performance/health-report.mjs ../local/performance/health-soak-运行编号
+node tests/performance/health-report.mjs ../local/performance/health-soak-运行编号 --html
+```
+
+按原计划首尾各 10% 的槽数向上取整，每端最多 360 槽。报告列出均值、有效样本数与尾减首。缺一端时差值留空，提前结束也不移动末段。进程内存图按计划时间分组，各组仅使用实际观测。监测超期和没有写入分别记为 late、missing，两者均计入未知时长。检测请求和完成回调分开统计，差分合计另列有效窗口数。空场与送达探测是两条独立路径，短测结果不能外推至实体相机或全天运行。
+
 ## 会话到期、后台与相机恢复
 
 在 Mac 上单独运行 `bash tests/mac-acceptance.sh --recovery`。依赖与端口同监测专项，另需 Python 3。Go 构建使用临时 overlay，仅把此次隔离服务的登录有效期缩到 15 秒，浏览器 Cookie 仍为 24 小时。若被覆盖的赋值语句变化，脚本退出，需先核对新实现。常规构建、系统时钟和已有实例不变。
