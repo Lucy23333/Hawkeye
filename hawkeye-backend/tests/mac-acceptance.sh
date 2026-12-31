@@ -77,7 +77,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
-  node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs tests/performance/scale.test.mjs
+  node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs tests/performance/scale.test.mjs tests/performance/regression.test.mjs
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/offline/lab.test.mjs
   node tests/offline/browser.cjs

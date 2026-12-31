@@ -173,3 +173,35 @@ bash tests/mac-acceptance.sh --scale 1000000
 node tests/performance/scale-report.mjs ../local/performance/scale-运行编号
 node tests/performance/scale-report.mjs --html ../local/performance/scale-小档 ../local/performance/scale-中档 ../local/performance/scale-大档
 ```
+
+## Mac 综合回归
+
+从 hawkeye-backend 运行，使用 Node.js 22 及以上、已有的 Chrome、playwright-core、Go 和 MySQL 8.4。沿用 [Mac 验收](../mac-acceptance.sh) 的前置条件，预留 18081、18443 和百万档临时库的空间。请先提交本次改动。运行期间保持前台可用且不切换代码版本。
+
+```sh
+node --test tests/performance/regression.test.mjs
+bash tests/mac-regression.sh
+```
+
+每轮生成独立批次号，串行执行。只接收本轮命令输出的实验编号，阶段之间复核提交与已跟踪文件。首次失败即停，保留已写入的实验供排查，不将缺项算作通过。脚本退出时清理本轮临时目录、服务和专用缓存。无需真实摄像头、现有数据库或外部通知。
+
+| 阶段 | 输入与验收依据 | 记录 |
+| --- | --- | --- |
+| 0.13.0 | 固定模型摘要、规则和合成回放，Go 测试、vet、数据库竞态、浏览器测试与六段联调 | --demo 退出状态和终端输出 |
+| 0.13.1 | 720p 灰画面，三档各预热两次，复算 6 秒窗口内发起与采用频率 | sampling |
+| 0.13.2 | 联调中 20 个独立事件，按原时间戳核对等待、送达、分段分位数和字节 | delivery |
+| 0.13.3 | 单独复算正常 3 槽、故障 11 槽的状态、故障顺序和探测 | health-normal、health-fault |
+| 0.13.4 | 正常、后台、断流、登录到期，核对操作时间线和最后回执 | recovery 四组 |
+| 0.13.5 | 正常、预留空间、写入中止、满队列、丢回执、冲突，核对待传、确认与明确清除 | queue 六组 |
+| 0.13.6 | 八次跨布防边界或时钟偏差，按接收时刻复算 | clock |
+| 0.13.7 | 60 秒正常轮及第 2 槽后中断轮，后四槽保留未知 | health-soak 两组 |
+| 0.13.8 | 1 万、10 万、100 万条，各 280 个计时样本及执行计划 | scale 三组 |
+
+全部命令成功并核对 20 组记录后，脚本打印本机 local/regression 下的报告路径。保留同级 local/performance 原始目录，用报告旁的 runs.txt 复算。首行是完整提交，第二行是批次号，后续每行一个运行编号。离线复算核对已保存的记录，无法重现运行时数据库、浏览器断言或终端退出状态。正式验收以整轮脚本成功退出为准。
+
+```sh
+node tests/performance/regression.mjs ../local/regression/批次号/runs.txt
+node tests/performance/regression.mjs ../local/regression/批次号/runs.txt --html
+```
+
+本轮关注口径一致和可复现性。目标频率与实测速率分开记录，故障轮与正常轮分开结算。合成实验不验证真实素材识别率、设备兼容性、全天可用性或生产容量。

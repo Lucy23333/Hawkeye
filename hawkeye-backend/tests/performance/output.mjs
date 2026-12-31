@@ -16,6 +16,7 @@ export async function createRun(kind,environment){
   const experiment={id,baseline,commit:git('rev-parse','HEAD'),
     trackedChanges:!!git('status','--porcelain','--untracked-files=no'),
     platform:process.platform,release:release(),arch:process.arch,cpu:cpus()[0]?.model,node:process.version,...environment}
+  if(process.env.HAWKEYE_REGRESSION_ID)experiment.regression=process.env.HAWKEYE_REGRESSION_ID
   await mkdir(dir,{recursive:true,mode:0o700})
   const save=(name,data)=>writeFile(join(dir,name),data,{flag:'wx',mode:0o600})
   await save('experiment.json',JSON.stringify(experiment,null,2)+'\n')
