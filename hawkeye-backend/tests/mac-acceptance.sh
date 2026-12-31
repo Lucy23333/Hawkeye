@@ -12,8 +12,11 @@ interrupt=0
 recovery=0
 queue=0
 clock=0
+scale=0
 if [[ $# == 1 && $1 == --demo ]]; then
   demo=1
+elif [[ $# == 2 && $1 == --scale && $2 =~ ^(10000|100000|1000000)$ ]]; then
+  scale=$2
 elif [[ $# == 1 && $1 == --clock ]]; then
   clock=1
 elif [[ $# == 1 && $1 == --queue ]]; then
@@ -39,7 +42,7 @@ elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--soak SECONDS|--soak-stop|--recovery|--queue|--clock]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--soak SECONDS|--soak-stop|--recovery|--queue|--clock|--scale ROWS]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -47,7 +50,7 @@ test -f "$src/tests/service-suite.sh"
 base=${MYSQL_HOME_TEST:-/opt/homebrew/opt/mysql@8.4}
 export CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 test -x "$base/bin/mysqld" && test -x "$base/bin/mysql" || exit 1
-if ((!clock)); then
+if ((!clock && !scale)); then
   test -x "$CHROME_BIN" && test -x "$base/bin/mysqldump" || exit 1
   if ((!studio)); then node -e 'require("playwright-core")'; fi
   if lsof -nP -iTCP:18081 -iTCP:18443 -sTCP:LISTEN; then echo "Test ports in use"; exit 1; fi
@@ -63,7 +66,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "Acceptance command failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 trap 'exit 130' INT TERM
-unset AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL HAWKEYE_BENCH_FPS
+unset HAWKEYE_SCALE_ROWS AI_ENDPOINT AI_MODEL AI_KEY HAWKEYE_TEST_DSN HAWKEYE_RULES_JSON HAWKEYE_ACCESS_CONTROL HAWKEYE_BENCH_FPS
 unset HAWKEYE_DSN HAWKEYE_MOBILE_ADDR HAWKEYE_MOBILE_CERT HAWKEYE_MOBILE_KEY
 unset HAWKEYE_MAC_FIXTURE PYTHONOPTIMIZE HAWKEYE_CAPTURE_MODE HAWKEYE_DISABLE_SHARED_KEY HAWKEYE_VERIFY_SIM HAWKEYE_CLIP_SIM HAWKEYE_RULE_SIM TEST_SCREENSHOT
 export TMPDIR="$work" GOTMPDIR="$work" GOCACHE="$work/go" GOPROXY=off NO_PROXY=127.0.0.1,localhost
@@ -74,7 +77,7 @@ if ((demo)); then
   node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Require Node.js 22+")'
   go test -mod=vendor -count=1 ./...
   go vet -mod=vendor ./...
-  node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs
+  node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs tests/performance/scale.test.mjs
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/offline/lab.test.mjs
   node tests/offline/browser.cjs
@@ -100,8 +103,8 @@ dst.write_text(code.replace(line, "s.Expires = now.Add(15 * time.Second)"))
 PYCODE
   build+=(-overlay="$work/overlay.json")
 fi
-if ((!clock)); then go build "${build[@]}" -o "$work/hawkeye" ./cmd/server; fi
-if ((!studio && !timing && !health && !recovery && !queue && !clock)); then
+if ((!clock && !scale)); then go build "${build[@]}" -o "$work/hawkeye" ./cmd/server; fi
+if ((!studio && !timing && !health && !recovery && !queue && !clock && !scale)); then
   go build -mod=vendor -o "$work/relay" ./cmd/relay
   go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
 fi
@@ -114,6 +117,16 @@ mysql_local(){ "$base/bin/mysql" --no-defaults --protocol=socket -uroot --socket
 query(){ mysql_local -Nse "$1" stage_ci; }
 for i in {1..40}; do if mysql_local -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep 1; done
 mysql_local -e 'CREATE DATABASE stage_ci; CREATE DATABASE hk_test_delivery; CREATE DATABASE hk_test_restored'
+if ((scale)); then
+  for rows in 10000 100000 1000000; do
+    mysql_local -e "CREATE DATABASE hk_test_scale_$rows"
+    (cd "$src"; HAWKEYE_SCALE_ROWS="$rows" go test -mod=vendor -count=1 -timeout 30m -v ./internal/handlers -run '^TestScale$')
+    mysql_local -NBe 'SELECT (SELECT COUNT(*) FROM events),(SELECT COUNT(*) FROM event_history),(SELECT COUNT(*) FROM event_tasks),@@innodb_buffer_pool_size' "hk_test_scale_$rows" >counts.tsv
+    node "$src/tests/performance/scale.mjs" "$rows" "$(go env GOVERSION)" "$(query 'SELECT VERSION()')"
+    if [[ $rows == "$scale" ]]; then break; fi
+  done
+  exit 0
+fi
 if ((clock)); then
   (cd "$src"; HAWKEYE_TEST_DSN="root@unix($work/sql.sock)/hk_test_delivery?parseTime=true&loc=UTC" \
     go test -mod=vendor -count=1 -v ./internal/handlers -run '^TestCaptureDelivery$/^clock$')

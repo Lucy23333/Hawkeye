@@ -143,3 +143,33 @@ node tests/performance/health-report.mjs ../local/performance/health-soak-运行
 - 以 `Clock database reconciliation PASS` 为准。独立读取回执和事件，按接收毫秒复算。仅专项保存本机 clock 实验目录。events.csv 一行一个入库事件，ageMs 为接收减设备上报，可为负。重试和拒绝不占事件行。
 - 新事件的 rule_detail 增加 time_basis（received_ms）、decided_ms（规则和合并决策完成，事务提交前）及 clock_status。missing 表示未提供，unverified 表示差值在 0 至 60000 ms，late_or_slow 表示超过 60000 ms，ahead 表示设备时间超前。保留 delayed 和 clock_skew 的原有阈值。received_ms 取服务端读完图片、完成基本校验后的一次时刻，布防、分组和回执使用同一值。
 - window_mismatch 只在按这次布防配置比较两个时刻、结果不同时保存。received_armed 表示接收时已布防，received_unarmed 表示接收时未布防。设备时钟均未经独立验证，不能据此推断实际网络时延或抓拍时运行的历史规则。旧事件不回填，当前不产生第二次历史补报。
+
+## 数据规模压测
+
+从 hawkeye-backend 运行。需要本机 MySQL 8.4、Go 和 Node。只使用临时 MySQL 本机套接字和 httptest，不启动站点或浏览器。先确认磁盘空间充足。参数是最大档位，必须为 10000、100000 或 1000000。下例先验一万条，再验十万和百万条，每档单独建空库。退出自动清理临时服务、库与构建缓存。
+
+```sh
+node --test tests/performance/scale.test.mjs
+bash tests/mac-acceptance.sh --scale 1000000
+```
+
+**数据口径**　按 migrations/001_init.sql 和 EnsureTaskSchema 建表，使用迁移脚本的主键、抓拍时间、设备和状态、文件名索引。启动自动建表的旧实例可能缺少其中一些索引，不能直接套用结果。10 个模拟设备，按每 20 张轮换设备和近 8 天的日期。每块包括各 5 张待处理、复核中和已关闭的预警，分别组成 3 个事件组，另 5 张为空场。每张有 1 条历史，每组有 1 条通知任务。只写元数据，无原图、真实人员或外发。以抓拍总数 N 计，预警组数为 3N/20，未关闭组数为 N/10。
+
+| 项目 | 计时与核对 |
+| --- | --- |
+| latest、pending | 管理端事件列表与未关闭预警列表，核对按最新编号降序的 100 张或 100 组。分组结果还验组号与复核状态 |
+| history | 核对同组 5 张证据的成员顺序、版本与规则历史 |
+| stats | 核对抓拍、预警、待处理、分析、任务和连续 7 天的去重计数 |
+| merge_hit、merge_miss | 事务中锁定设备，调用 previousAlert 和 Group，核对同到访合并与新到访独立提醒，回滚。含查找、分组与回滚，不含图片提交和外发 |
+| parallel.refresh | 每轮一起放行前四项读取，记录各自时延及全部完成并核对结果的墙钟耗时。共用服务连接池，模拟四路并发读取 |
+
+**计时**　管理员测试会话。每档先捕获真实处理函数的查询与参数，另跑 EXPLAIN ANALYZE，均排除在计时之外。实测使用普通数据库连接。列表、时间线与统计单项从进入处理函数计到响应写入内存，结果解码与断言在单项计时外。每项 20 轮，串行后并发。每轮结果均须正确，任一错误使该档失败。每档 280 行，其中 20 行是整批耗时。原始值为纳秒，报告用毫秒，P50/P95 为从小到大第 10、19 项。一次实验使用固定顺序，没有控制缓存冷暖，不能当成公网响应时间、写入吞吐或服务承诺。
+
+**对照**　基线结束后，先用单独连接设置 derived_merge=off，复跑统计，检查预先计算 JSON 字段与临时表的取舍。再回到原连接，在临时库增加 (device_id,id) 索引，仅复跑合并命中与未命中，保留建索引耗时。优化器自行选索引，查看实际执行计划确认是否采用。没有修改全局参数、正式表、迁移脚本或线上查询。
+
+**复算**　每档输出本机 local/performance/scale-运行编号，包含 experiment.json、samples.csv、plans.json、summary.json 和 report.html。最后一档报告汇总同轮各档。以下参数替换为本次实际目录，按规模递增。命令核查原始行、分位数、批次耗时和计划完整性。加 --html 生成可离线展开计划的对照报告。
+
+```sh
+node tests/performance/scale-report.mjs ../local/performance/scale-运行编号
+node tests/performance/scale-report.mjs --html ../local/performance/scale-小档 ../local/performance/scale-中档 ../local/performance/scale-大档
+```
