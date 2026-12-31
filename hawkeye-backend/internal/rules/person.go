@@ -56,16 +56,22 @@ type Decision struct {
 	Hits         []Hit         `json:"hits,omitempty"`
 	Incident     int64         `json:"incident_id,omitempty"`
 	Notification *Notification `json:"notification,omitempty"`
-	CapturedMS   int64         `json:"captured_ms,omitempty"`
-	ReceivedMS   int64         `json:"received_ms,omitempty"`
-	Delayed      bool          `json:"delayed,omitempty"`
-	ClockSkew    bool          `json:"clock_skew,omitempty"`
-	Source       string        `json:"source"`
-	People       *int          `json:"people"`
-	Window       string        `json:"window"`
-	Status       string        `json:"status"`
-	Reason       string        `json:"reason"`
-	Simulation   string        `json:"simulation,omitempty"`
+
+	CapturedMS     int64  `json:"captured_ms,omitempty"`
+	ReceivedMS     int64  `json:"received_ms,omitempty"`
+	DecidedMS      int64  `json:"decided_ms,omitempty"`
+	TimeBasis      string `json:"time_basis,omitempty"`
+	ClockStatus    string `json:"clock_status,omitempty"`
+	WindowMismatch string `json:"window_mismatch,omitempty"`
+	Delayed        bool   `json:"delayed,omitempty"`
+	ClockSkew      bool   `json:"clock_skew,omitempty"`
+
+	Source     string `json:"source"`
+	People     *int   `json:"people"`
+	Window     string `json:"window"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
+	Simulation string `json:"simulation,omitempty"`
 }
 
 // Missing metadata is unknown, not proof that the scene is empty.

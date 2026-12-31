@@ -51,14 +51,34 @@ func PrepareCaptures(db *sql.DB) error {
 	})
 }
 
-func captureTimes(d *rules.Decision, ms int64, now time.Time) {
+// Compare both timestamps against the SAME schedule snapshot. Device time
+// is unverified and must never change the decision, grouping or delivery.
+func captureTimes(d *rules.Decision, ms int64, now time.Time, window rules.Schedule) {
 	d.ReceivedMS = now.UnixMilli()
+	d.TimeBasis = "received_ms"
 	d.CapturedMS = ms
-	d.Delayed = ms > 0 && d.ReceivedMS-ms > time.Minute.Milliseconds()
+	d.ClockStatus = "missing"
+	if ms == 0 {
+		return
+	}
+	captured := time.UnixMilli(ms).In(now.Location())
+	d.ClockStatus = "unverified"
+	d.Delayed = d.ReceivedMS-ms > time.Minute.Milliseconds()
 	d.ClockSkew = ms > d.ReceivedMS
-	if d.Delayed {
-		// The same text reaches live subscribers and queued notifications.
-		d.Reason = "迟到补传（采集于 " + time.UnixMilli(ms).In(now.Location()).Format("2006-01-02 15:04:05") + "）· " + d.Reason
+	switch {
+	case d.Delayed:
+		d.ClockStatus = "late_or_slow"
+		d.Reason = "疑似迟到补传或设备慢钟（设备时间 " + captured.Format("2006-01-02 15:04:05") + "）· " + d.Reason
+	case d.ClockSkew:
+		d.ClockStatus = "ahead"
+		d.Reason = "设备时间晚于接收时间，请核对时钟 · " + d.Reason
+	}
+	if armed := window.Armed(now); armed != window.Armed(captured) {
+		d.WindowMismatch = "received_unarmed"
+		if armed {
+			d.WindowMismatch = "received_armed"
+		}
+		d.Reason = "设备与接收时间分属不同布防时段，按接收时刻判定 · " + d.Reason
 	}
 }
 

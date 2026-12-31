@@ -95,7 +95,7 @@ func TestCaptureDelivery(t *testing.T) {
 	var img bytes.Buffer
 	must(jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 160, 90)), nil))
 	at := time.Now().Add(-2 * time.Minute).UnixMilli()
-	send := func(device, key, people string, obs ...string) *httptest.ResponseRecorder {
+	post := func(handler http.HandlerFunc, at int64, device, key, people string, obs ...string) *httptest.ResponseRecorder {
 		var b bytes.Buffer
 		m := multipart.NewWriter(&b)
 		part, _ := m.CreateFormFile("image", "test.jpg")
@@ -116,8 +116,11 @@ func TestCaptureDelivery(t *testing.T) {
 		r.Header.Set("X-Device-Key", config.AppConfig.DeviceKey)
 		r.Header.Set("Accept", "application/json")
 		w := httptest.NewRecorder()
-		UploadHandler(w, r)
+		handler(w, r)
 		return w
+	}
+	send := func(device, key, people string, obs ...string) *httptest.ResponseRecorder {
+		return post(UploadHandler, at, device, key, people, obs...)
 	}
 	type ack struct {
 		ID        int64
@@ -283,6 +286,13 @@ func TestCaptureDelivery(t *testing.T) {
 		t.Fatal("missing evidence or escalation history")
 	}
 	t.Log("12 captures in one incident, 2 SSE alerts and 2 notice tasks")
+	t.Run("clock", func(t *testing.T) {
+		checkCaptureClock(t, db, func(key string, at int64, clock func() time.Time) *httptest.ResponseRecorder {
+			return post(func(w http.ResponseWriter, r *http.Request) {
+				uploadWithClock(w, r, false, "", clock)
+			}, at, "TEST-CLOCK", key, "1")
+		})
+	})
 	t.Run("large incident list", func(t *testing.T) { checkIncidentList(t, db) })
 }
 

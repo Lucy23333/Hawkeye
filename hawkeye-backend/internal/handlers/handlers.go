@@ -336,6 +336,10 @@ func timingFixture(r *http.Request) bool {
 }
 
 func upload(w http.ResponseWriter, r *http.Request, development bool, bound string) {
+	uploadWithClock(w, r, development, bound, time.Now)
+}
+
+func uploadWithClock(w http.ResponseWriter, r *http.Request, development bool, bound string, clock func() time.Time) {
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", 405)
 		return
@@ -414,7 +418,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		}
 	}
 
-	now := time.Now().In(models.CstZone)
+	now := clock().In(models.CstZone)
 	var request mobileReceipt
 	_, hasID := r.Form["request_id"]
 	_, hasTime := r.Form["captured_ms"]
@@ -472,7 +476,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 		http.Error(w, "Invalid observation", 400)
 		return
 	}
-	captureTimes(&decision, request.captured, now)
+	captureTimes(&decision, request.captured, now, schedule)
 	if !numbered {
 		legacyUploads.Add(1)
 	}
@@ -548,6 +552,7 @@ func upload(w http.ResponseWriter, r *http.Request, development bool, bound stri
 	id, err := result.LastInsertId()
 	if err == nil {
 		decision.Group(id, previous)
+		decision.DecidedMS = clock().UnixMilli()
 		if decision.Incident == id {
 			review = "open"
 		}

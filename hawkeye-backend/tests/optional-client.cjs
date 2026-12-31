@@ -56,6 +56,13 @@ const device_id='OPTIONAL-WIN-CI'
     const retry=await send(device,auth,evidence)
     assert.equal(retry.id,accepted.id)
     assert.equal(retry.duplicate,true)
+    assert.deepEqual(retry.rule,accepted.rule)
+    if(process.env.HAWKEYE_TEST_DISCONNECT==='1'){
+      assert.equal(offline.rule.clock_status,'late_or_slow')
+      assert.equal(offline.rule.delayed,true)
+      assert.equal(offline.rule.status,'alert')
+      assert.match(offline.rule.reason,/迟到补传/)
+    }
     assert.equal((await beat(0)).status(),204)
     const h=await status()
     assert.equal(h.state,'active')

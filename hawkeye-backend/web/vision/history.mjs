@@ -1,3 +1,4 @@
+import {decisionTimes} from './health.mjs'
 import {riskLabel,ruleSummary,sampleGaps} from './incident.mjs'
 import {predictionLimitMs} from './tracking.mjs'
 // Authenticated workbench and admin dashboard share a single, offline UI.
@@ -127,6 +128,8 @@ function reviewPanel(data,current){
   const details=el('details')
   details.append(text('summary','查看判定依据'))
   details.append(text('small','版本 '+rule.rule_version,'he-note'))
+  const times=decisionTimes(rule)
+  if(times)details.append(text('small',times,'he-note'))
   if(candidate){
    details.append(text('div','采集端触发 '+candidate.ids.join('、')))
    if(candidate.version!==rule.rule_version)details.append(text('small','采集时版本 '+candidate.version,'he-note'))

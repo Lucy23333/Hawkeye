@@ -29,12 +29,28 @@ func TestReceiveTimeRules(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		captureTimes(&d, midnight.Add(tc.capture).UnixMilli(), now)
+		captureTimes(&d, midnight.Add(tc.capture).UnixMilli(), now, s)
 		if strings.Contains(d.Reason, "迟到补传") != tc.late {
 			t.Fatal(d.Reason)
 		}
 		if d.Status != tc.status || d.Delayed != tc.late || d.ClockSkew != tc.skew || d.ReceivedMS != now.UnixMilli() {
 			t.Fatalf("%+v: %+v", tc, d)
 		}
+	}
+}
+
+func TestMissingTimeDoesNotImplyDelay(t *testing.T) {
+	window, err := rules.ParseSchedule("off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	d, err := window.Decide(now, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureTimes(&d, 0, now, window)
+	if d.ClockStatus != "missing" || d.Delayed || d.ClockSkew || d.WindowMismatch != "" || d.Status != "review" || d.ReceivedMS != now.UnixMilli() {
+		t.Fatalf("legacy capture %+v", d)
 	}
 }

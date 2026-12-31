@@ -141,6 +141,7 @@ const base='http://127.0.0.1:18081'
   await page.locator('[data-history="'+behaviorRows[0].ID+'"]').click()
   await page.locator('#he-log').getByText(/逆行 · 正侧 → 负侧/).first().waitFor()
   await page.locator('#he-log summary').filter({hasText:'查看判定依据'}).click()
+  await page.locator('#he-log').getByText(/设备上报 .*接收 .*判定 .*设备时间未经校验/).waitFor()
   await page.locator('#he-log').getByText('行为标定画幅 1280 × 720').waitFor()
   await page.locator('#he-log summary').filter({hasText:'目标 #1 轨迹'}).click()
   await page.locator('.he-track line').first().waitFor({state:'attached'})

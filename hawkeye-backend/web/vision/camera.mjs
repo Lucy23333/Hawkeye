@@ -307,7 +307,7 @@ function saved(run,result,manual){
     if(run && !manual && run.episode && rule.observation?.episode_id===run.episode && rule.policy?.merge_seconds){
       run.followUntil=run.began+rule.policy.merge_seconds*1000
     }
-    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+result.rule.reason+(result.rule.delayed?' · 迟到补传':'')+(result.rule.clock_skew?' · 请核对时钟':''),alert)
+    tell('最近记录 · '+new Date().toLocaleTimeString()+' · '+(alert?riskLabel(rule)+' · 已保存':'已保存')+' #'+result.id+' · '+rule.reason+(rule.clock_skew&&!rule.clock_status?' · 请核对时钟':''),alert)
 }
 
 async function capture(run, image, count, observed, captured, retry) {

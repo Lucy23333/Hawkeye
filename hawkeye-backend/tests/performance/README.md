@@ -110,3 +110,12 @@ node tests/performance/health-report.mjs ../local/performance/health-fault-运�
 
 - pending 包括 awaiting 和 held。前者等待自动送达，后者需人工处理。retrying 是 awaiting 中已登记重试的部分。uncertain 是其中曾遇到无回复、408 或服务端错误而无法确认结果的部分。初次请求仍在途时不计入重试。各子集不能相加。
 - enqueued、confirmed 和 missed 分别累计本页成功入队、凭匹配回执移除、明确入队失败的次数。恢复旧队列时确认数可超过本页入队数。手动清除不计确认。lastMissedMs 和 lastMissedReason 保存本页最近一次入队失败的时间与类别。失败计数按尝试统计，无法据此推算漏掉的人数。预览、编码前中止与兼容直传不计入队列。
+
+## 补传与布防时间
+
+在后端目录运行 `bash tests/mac-acceptance.sh --clock`。依赖 Go、Node 和 MySQL 8.4。在一次性空库运行 TestCaptureDelivery 及其 clock 子测试。通过 Go 的 httptest 走上传、事务、回执与提醒路径，使用合成 JPEG 和独立的消息订阅者。只为上传处理函数提供模拟的接收与判定时刻，固定相差 7 ms，便于发现字段混用。它不代表处理耗时。系统、数据库及其他服务的时间不变，通知只检查入队，无外发。完整 `--demo` 包含同一 Go 专项的竞态测试，另实测浏览器断网补传。
+
+- 固定 UTC+8、22:00 至次日 06:00。覆盖开始前 1 ms、开始、午夜、结束前 1 ms、结束，以及落后 60000、60001 ms 和超前 300000、300001 ms。预期 8 个事件、8 份回执，5 次提醒，4 个布防状态差异，3 个疑似迟到或慢钟，2 个超前。超过五分钟的 1 项拒绝。改为相反布防配置后，两次原样重试返回首次判定，另两次变更时间返回冲突。
+- 以 `Clock database reconciliation PASS` 为准。独立读取回执和事件，按接收毫秒复算。仅专项保存本机 clock 实验目录。events.csv 一行一个入库事件，ageMs 为接收减设备上报，可为负。重试和拒绝不占事件行。
+- 新事件的 rule_detail 增加 time_basis（received_ms）、decided_ms（规则和合并决策完成，事务提交前）及 clock_status。missing 表示未提供，unverified 表示差值在 0 至 60000 ms，late_or_slow 表示超过 60000 ms，ahead 表示设备时间超前。保留 delayed 和 clock_skew 的原有阈值。received_ms 取服务端读完图片、完成基本校验后的一次时刻，布防、分组和回执使用同一值。
+- window_mismatch 只在按这次布防配置比较两个时刻、结果不同时保存。received_armed 表示接收时已布防，received_unarmed 表示接收时未布防。设备时钟均未经独立验证，不能据此推断实际网络时延或抓拍时运行的历史规则。旧事件不回填，当前不产生第二次历史补报。

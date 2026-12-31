@@ -114,7 +114,19 @@ test('24 simulated hours: one event per visit, no accumulation while occupied',(
 })
 
 import {pressure, queueName, receiptAction, nextAttempt, admission, capacity, selectPending} from '../web/vision/outbox.mjs'
-import {cameraMode} from '../web/vision/health.mjs'
+import {cameraMode,captureTime,decisionTimes} from '../web/vision/health.mjs'
+
+test('review uses stored timing evidence without inventing times for older decisions',()=>{
+  const received_ms=Date.parse('2026-12-31T06:00:00+08:00')
+  const legacy={captured_ms:received_ms-1,received_ms}
+  assert.equal(decisionTimes(legacy),'')
+  const rule={...legacy,time_basis:'received_ms',decided_ms:received_ms+7,window_mismatch:'received_unarmed'}
+  assert.match(decisionTimes(rule),/05:59:59\.999.*06:00:00\.000.*06:00:00\.007.*接收时未布防/)
+  assert.match(decisionTimes({...rule,window_mismatch:'received_armed'}),/接收时已布防/)
+  assert.match(decisionTimes({time_basis:'received_ms',received_ms}),/设备上报 未提供/)
+  assert.match(captureTime({...legacy,delayed:true}),/疑似补传或慢钟/)
+  assert.match(captureTime({...legacy,clock_skew:true}),/设备时间超前/)
+})
 
 test('queue keys isolate accounts and devices while reusing existing phone data',()=>{
   assert.notEqual(queueName('a','b-c'),queueName('a-b','c'))

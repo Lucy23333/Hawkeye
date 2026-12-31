@@ -86,7 +86,6 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  await t.waitForFunction(()=>!document.querySelector('#snap').disabled)
  await t.waitForTimeout(350)
  await t.context().setOffline(true)
- const at=Date.now()
  for(let i=0;i<20;i++){
   await t.locator('#snap').click()
   await t.waitForFunction(()=>!document.querySelector('#snap').disabled)
@@ -97,7 +96,8 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  }))
  assert.equal(await count(),20)
  console.log('offline, 20 pending')
- await t.waitForTimeout(Math.max(100,60500-(Date.now()-at)))
+ // Wait from the LAST capture so all twenty cross the one-minute threshold.
+ await t.waitForTimeout(60500)
  await a.reload()
  await a.waitForFunction(()=>document.getElementById('list').textContent.includes('离线'))
  console.log('offline >60s, stale heartbeat detected')
@@ -121,6 +121,16 @@ const mobile='https://127.0.0.1:18443',admin='http://127.0.0.1:18081'
  assert.equal(retries,20)
  console.log('20 drained in %d ms, queued image blob bytes %s',Math.round(performance.now()-reconnected),
    pendingBytes||'unavailable')
+ const drained=await (await a.request.get(admin+'/api/events?device_id='+first.id)).json()
+ assert.equal(drained.events.length,20)
+ for(const {Rule:r} of drained.events){
+   assert.equal(r.time_basis,'received_ms')
+   assert.equal(r.clock_status,'late_or_slow')
+   assert.ok(r.delayed&&r.received_ms-r.captured_ms>60000&&r.decided_ms>=r.received_ms)
+   assert.equal(r.status,'review')
+   assert.equal(r.notification.action,'none')
+ }
+ console.log('20 delayed manual captures retained for review without alerts')
  await t.locator('#auto').uncheck();await t.locator('#start').click()
  await t.waitForTimeout(11000)
  await a.reload()
