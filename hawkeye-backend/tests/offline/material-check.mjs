@@ -27,7 +27,7 @@ export function example(now=Date.now()){
 }
 
 // Never open a media file from the manifest or echo raw input, filenames or OS errors.
-function readDocuments(files){
+export function readDocuments(files){
   let remaining=8*1024*1024
   return files.map((file,i)=>{
     let text
