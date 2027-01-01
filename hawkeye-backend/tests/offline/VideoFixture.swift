@@ -8,12 +8,14 @@ struct VideoFixture {
     static func main() async throws {
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let practice = CommandLine.arguments.dropFirst(2).first == "practice"
+        let precision = CommandLine.arguments.dropFirst(2).first == "precision"
         let movie = directory.appendingPathComponent("fixture.mp4")
         let writer = try AVAssetWriter(outputURL: movie, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96,
             AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false]
         ])
+        if precision { input.mediaTimeScale = 30000 }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 96
@@ -22,7 +24,8 @@ struct VideoFixture {
         guard writer.startWriting() else { throw writer.error! }
         writer.startSession(atSourceTime: .zero)
         // A longer third frame rules out deriving clip boundaries from a nominal frame rate.
-        let ticks = practice ? Array(0..<150) : [0,1,2,4,5,6,7,8,9,10,11,12]
+        let ticks = precision ? [0, 1001, 30029, 30030, 30031] :
+            (practice ? Array(0..<150) : [0,1,2,4,5,6,7,8,9,10,11,12])
         for (i, tick) in ticks.enumerated() {
             while !input.isReadyForMoreMediaData {
                 precondition(writer.status == .writing)
@@ -38,7 +41,7 @@ struct VideoFixture {
                 memset(CVPixelBufferGetBaseAddress(image)!, Int32(20 * i), CVPixelBufferGetDataSize(image))
             }
             CVPixelBufferUnlockBaseAddress(image, [])
-            let pts = CMTime(value: Int64(tick), timescale: 10)
+            let pts = CMTime(value: Int64(tick), timescale: precision ? 30000 : 10)
             guard adaptor.append(image, withPresentationTime: pts) else { throw writer.error! }
         }
         let duration = CMTime(value: practice ? 150 : 13, timescale: 10)
@@ -47,7 +50,7 @@ struct VideoFixture {
         await writer.finishWriting()
         precondition(writer.status == .completed)
 
-        if practice { return }
+        if practice || precision { return }
         let wave = directory.appendingPathComponent("silence.wav")
         do {
             let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!

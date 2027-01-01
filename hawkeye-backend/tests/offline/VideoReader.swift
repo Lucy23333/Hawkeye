@@ -6,7 +6,7 @@ struct Request: Decodable {
         let startMs, endMs: Int64
     }
     let path: String
-    let timeline: Bool?
+    let timeline, stream: Bool?
     let durationMs, deadlineMs: Int64
     let clips: [Clip]
 
@@ -34,6 +34,32 @@ func milliseconds(_ value: Int64) -> CMTime {
     CMTime(value: value, timescale: 1000)
 }
 
+// Preserve exact integer millisecond boundaries (e.g. 1.001 s) without
+// rounding away sub-millisecond timestamps.
+func displayMs(_ pts: CMTime) -> Double {
+    let ms = CMTimeConvertScale(pts, timescale: 1000, method: .roundTowardZero)
+    return ms == pts ? Double(ms.value) : pts.seconds * 1000
+}
+
+// The optional second pass sends selected frames directly to the parent.
+// Keep the source ordinal and PTS attached to the decoded pixels. Never
+// include row padding, which may contain unrelated bytes.
+func emit(_ image: CVPixelBuffer, _ frame: Int, _ pts: CMTime) throws {
+    guard CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { throw Failure.invalid }
+    defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(image),
+          CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA else { throw Failure.invalid }
+    let stride = CVPixelBufferGetBytesPerRow(image)
+    let bytes = CVPixelBufferGetWidth(image) * 4, height = CVPixelBufferGetHeight(image)
+    var packet = Data(capacity: 16 + bytes * height)
+    withUnsafeBytes(of: UInt64(frame).littleEndian) { packet.append(contentsOf: $0) }
+    withUnsafeBytes(of: displayMs(pts).bitPattern.littleEndian) { packet.append(contentsOf: $0) }
+    for row in 0..<height {
+        packet.append(base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self), count: bytes)
+    }
+    try FileHandle.standardOutput.write(contentsOf: packet)
+}
+
 func decode(_ request: Request) async throws -> Index {
     try request.checkTime()
     let asset = AVURLAsset(url: URL(fileURLWithPath: request.path), options: [
@@ -44,6 +70,10 @@ func decode(_ request: Request) async throws -> Index {
     let tracks = try await asset.load(.tracks)
     guard tracks.count == 1, let track = tracks.first, track.mediaType == .video else {
         throw Failure.tracks
+    }
+    if request.stream == true {
+        let transform = try await track.load(.preferredTransform)
+        guard transform.isIdentity else { throw Failure.invalid }
     }
     let duration = try await asset.load(.duration)
     guard duration.isNumeric, duration >= milliseconds(request.durationMs),
@@ -79,7 +109,7 @@ func decode(_ request: Request) async throws -> Index {
         guard pts.isNumeric, pts < duration, frames == 0 ? pts == .zero : pts > previous,
               samples.presentationTimeStamp == pts else { throw Failure.invalid }
         previous = pts
-        timesMs?.append(pts.seconds * 1000)
+        timesMs?.append(displayMs(pts))
         let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image)
         if frames == 0 { width = w; height = h }
         guard w == width, h == height else { throw Failure.invalid }
@@ -88,6 +118,7 @@ func decode(_ request: Request) async throws -> Index {
         }
         if cursor < spans.count && pts >= milliseconds(request.clips[cursor].startMs) {
             if spans[cursor].frameCount == 0 { spans[cursor].firstFrame = frames }
+            if request.stream == true { try emit(image, frames, pts) }
             spans[cursor].frameCount += 1
         }
         frames += 1
@@ -106,7 +137,9 @@ struct VideoReader {
             let input = FileHandle.standardInput.readDataToEndOfFile()
             let request = try JSONDecoder().decode(Request.self, from: input)
             let result = try await decode(request)
-            FileHandle.standardOutput.write(try JSONEncoder().encode(result))
+            if request.stream != true {
+                FileHandle.standardOutput.write(try JSONEncoder().encode(result))
+            }
         } catch let error as Failure {
             exit(error.rawValue)
         } catch {
