@@ -79,7 +79,7 @@ if ((demo)); then
   go vet -mod=vendor ./...
   node --test tests/performance/baseline.test.mjs tests/performance/health.test.mjs tests/performance/scale.test.mjs tests/performance/regression.test.mjs
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
-  node --test tests/offline/lab.test.mjs tests/offline/materials.test.mjs tests/offline/video-import.test.mjs
+  node --test tests/offline/lab.test.mjs tests/offline/materials.test.mjs tests/offline/video-import.test.mjs tests/offline/annotations.test.mjs
   node tests/offline/browser.cjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
   for batch in comparison gaps weak-association crossing formation; do

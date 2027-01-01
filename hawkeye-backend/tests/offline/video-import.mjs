@@ -29,7 +29,7 @@ function identity(stat){
 
 // Hash the entire original before invoking a decoder. Detect replacement and
 // in-place changes during both passes without storing a second copy.
-function verify(path,sha256,deadline){
+export function verifyVideo(path,sha256,deadline){
   if(!/\.mp4$/i.test(path))reject('仅支持 MP4')
   const stat=lstatSync(path,{bigint:true})
   const before=identity(stat)
@@ -76,7 +76,7 @@ export function importVideo(documents,id,file,reader){
   let work
   try{
     active(deadlineMs)
-    const before=verify(path,source.sha256,deadlineMs)
+    const before=verifyVideo(path,source.sha256,deadlineMs)
     if(!reader){
       work=mkdtempSync(join(tmpdir(),'hk-video-'))
       reader=compile(work,'VideoReader')

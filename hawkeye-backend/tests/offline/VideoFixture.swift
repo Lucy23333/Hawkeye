@@ -7,6 +7,7 @@ import Foundation
 struct VideoFixture {
     static func main() async throws {
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let practice = CommandLine.arguments.dropFirst(2).first == "practice"
         let movie = directory.appendingPathComponent("fixture.mp4")
         let writer = try AVAssetWriter(outputURL: movie, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -21,7 +22,8 @@ struct VideoFixture {
         guard writer.startWriting() else { throw writer.error! }
         writer.startSession(atSourceTime: .zero)
         // A longer third frame rules out deriving clip boundaries from a nominal frame rate.
-        for (i, tick) in [0,1,2,4,5,6,7,8,9,10,11,12].enumerated() {
+        let ticks = practice ? Array(0..<150) : [0,1,2,4,5,6,7,8,9,10,11,12]
+        for (i, tick) in ticks.enumerated() {
             while !input.isReadyForMoreMediaData {
                 precondition(writer.status == .writing)
                 try await Task.sleep(nanoseconds: 1_000_000)
@@ -30,17 +32,22 @@ struct VideoFixture {
             CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
             let image = buffer!
             CVPixelBufferLockBaseAddress(image, [])
-            memset(CVPixelBufferGetBaseAddress(image)!, Int32(20 * i), CVPixelBufferGetDataSize(image))
+            if practice {
+                drawVisit(image, tick)
+            } else {
+                memset(CVPixelBufferGetBaseAddress(image)!, Int32(20 * i), CVPixelBufferGetDataSize(image))
+            }
             CVPixelBufferUnlockBaseAddress(image, [])
             let pts = CMTime(value: Int64(tick), timescale: 10)
             guard adaptor.append(image, withPresentationTime: pts) else { throw writer.error! }
         }
-        let duration = CMTime(value: 13, timescale: 10)
+        let duration = CMTime(value: practice ? 150 : 13, timescale: 10)
         writer.endSession(atSourceTime: duration)
         input.markAsFinished()
         await writer.finishWriting()
         precondition(writer.status == .completed)
 
+        if practice { return }
         let wave = directory.appendingPathComponent("silence.wav")
         do {
             let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
@@ -60,5 +67,20 @@ struct VideoFixture {
         }
         let exporter = AVAssetExportSession(asset: mix, presetName: AVAssetExportPresetHighestQuality)!
         try await exporter.export(to: directory.appendingPathComponent("audio.mp4"), as: .mp4)
+    }
+
+    // The right half is the observation region. Only pixels go into the video.
+    static func drawVisit(_ image: CVPixelBuffer, _ tick: Int) {
+        let inside = [11..<40, 45..<75, 80..<111, 115..<148].contains { $0.contains(tick) }
+        let center = inside ? 120 : 40
+        let base = CVPixelBufferGetBaseAddress(image)!
+        for y in 0..<96 {
+            let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(image))
+                .assumingMemoryBound(to: UInt32.self)
+            for x in 0..<160 {
+                let marker = tick >= 10 && abs(x - center) < 9 && (32..<64).contains(y)
+                row[x] = marker ? 0xfff6c85e : (x < 80 ? 0xff152d39 : 0xff176457)
+            }
+        }
     }
 }
