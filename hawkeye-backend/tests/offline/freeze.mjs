@@ -1,16 +1,16 @@
 import {spawn} from 'node:child_process'
 import {createRequire} from 'node:module'
-import {lstatSync,mkdtempSync,readFileSync,rmSync,writeFileSync,linkSync} from 'node:fs'
+import {lstatSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {dirname,join,resolve} from 'node:path'
+import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {MaterialError,checkMaterials,parseManifest} from './materials.mjs'
 import {readDocuments} from './material-check.mjs'
 import {compile,readVideo,verifyVideo} from './video-import.mjs'
 import {checkTrace,digest,fail,geometry,schedule,seal} from './detections.mjs'
+import {publish,maxBytes} from './publish.mjs'
 
-const maxBytes=64*1024*1024
 const read=name=>readFileSync(new URL(name,import.meta.url))
 
 // Serve the exact bytes whose hashes are recorded. No network listener, media
@@ -123,7 +123,7 @@ export async function* decodeFrames(reader,path,video){
   }
 }
 
-function load(file){
+export function loadTrace(file){
   try{
     const stat=lstatSync(file)
     if(!stat.isFile()||stat.size>maxBytes)throw Error()
@@ -131,18 +131,6 @@ function load(file){
     if(bytes.length!==stat.size)throw Error()
     return parseManifest(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
   }catch{fail('需要无重复字段的 UTF-8 序列 JSON，文件不超过 64 MiB')}
-}
-
-function publish(file,trace,deadline){
-  const bytes=Buffer.from(JSON.stringify(trace)+'\n')
-  if(bytes.length>maxBytes)fail('序列超过 64 MiB')
-  const dir=mkdtempSync(join(dirname(file),'.hk-freeze-'))
-  try{
-    const tmp=join(dir,'trace')
-    writeFileSync(tmp,bytes,{mode:0o600,flag:'wx'})
-    if(Date.now()>=deadline)fail('已到清理时间')
-    linkSync(tmp,file)
-  }finally{rmSync(dir,{recursive:true,force:true})}
 }
 
 export async function run([mode,file,id,input,...files],reader){
@@ -166,7 +154,7 @@ export async function run([mode,file,id,input,...files],reader){
       const {samples,chrome}=await infer(model,decodeFrames(reader,path,video),deadline)
       if(verifyVideo(path,index.sha256,deadline)!==before)fail('推理期间原片已变化')
       trace=seal(index,model.detector,chrome,samples)
-    }else trace=load(file)
+    }else trace=loadTrace(file)
     const result=checkTrace(trace,video,model.detector)
     const current=readDocuments(files)
     checkMaterials(current)

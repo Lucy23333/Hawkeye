@@ -1,13 +1,15 @@
 import test,{before,after} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {statSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,statSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {example} from './material-check.mjs'
 import {compile,readVideo} from './video-import.mjs'
 import {bundle,decodeFrames,infer,run as freeze} from './freeze.mjs'
+import {newProject,visit} from './annotations.mjs'
+import {run as replay} from './replay.mjs'
 
 const dir=mkdtempSync(join(tmpdir(),'hk-freeze-test-'))
 const video=join(dir,'fixture.mp4'),audio=join(dir,'audio.mp4')
@@ -42,6 +44,26 @@ test('freeze every selected VFR frame twice with the bundled Chrome detector and
   assert.deepEqual(body.samples.map(r=>[r.frame,r.ms]),
     [[0,0],[1,100],[2,200],[3,400],[4,500],[5,600],[6,700],[7,800],[8,900],[9,1000],[11,1200]])
   assert.equal(body.detector.hashes['yolov8n.onnx'],digest(new URL('../../web/vision/yolov8n.onnx',import.meta.url)))
+  const project=join(dir,'labels.json'),report=join(dir,'report.json')
+  const labels=newProject(body.index)
+  const play=()=>replay([report,project,out,'0.5,0,1,1',id,video,manifest],reader)
+  writeFileSync(project,JSON.stringify(labels))
+  assert.throws(play,/未标注/)
+  assert.ok(!existsSync(report))
+  labels.labels.forEach(label=>label.visits=[])
+  labels.labels[1].visits=[visit(400,1100)]
+  writeFileSync(project,JSON.stringify(labels))
+  const summary=play()
+  const saved=JSON.parse(readFileSync(report))
+  assert.deepEqual(saved.summary,summary)
+  assert.equal(saved.detections.sha256,result.sha256)
+  assert.equal(saved.labels.visits,1)
+  assert.equal(saved.split,'dev')
+  assert.equal(saved.summary.A.total,0)
+  assert.equal(saved.summary.D.recall,null)
+  assert.equal(statSync(report).mode&0o777,0o600)
+  assert.throws(play,/新文件/)
+  assert.doesNotMatch(JSON.stringify(saved),/fixture|\.mp4|authorization|scene|PRIVATE|camera/)
   await assert.rejects(apply('freeze'),/新文件/)
   await assert.rejects(apply('check',out,audio),/摘要/)
   assert.equal(readFileSync(out,'utf8'),raw)
