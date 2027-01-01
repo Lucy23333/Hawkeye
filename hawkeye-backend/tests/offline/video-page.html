@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; style-src 'unsafe-inline'; script-src data:; base-uri 'none'; form-action 'none'">
+<title>独立视频标注 · Hawkeye</title>
+<style>
+/* theme */
+.screen{aspect-ratio:16/9;background:#102532;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);place-items:center;color:white}
+.screen>*{grid-area:1/1}
+canvas{width:100%;height:100%;object-fit:contain;min-width:0;min-height:0}
+.screen>div{text-align:center;padding:10px}
+.screen p{color:#c0d6dc}
+#labels .interval{font-variant-numeric:tabular-nums}
+#labels .interval button{font-size:13px}
+#pointer{bottom:19px}
+#identity{text-transform:none}
+</style>
+</head>
+<body>
+<header><div class="wrap row">
+  <!-- crest -->
+  <strong>Hawkeye</strong><span class="line"></span><h1>独立视频标注</h1><span class="chip">本机离线 · 0.14.2</span>
+  <div class="row right">
+    <button id="restore" disabled>导入标注</button><input type="file" accept=".json" id="project" hidden>
+    <button id="save" disabled>保存草稿</button><button id="finish" class="accent" disabled>导出完整标注</button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div class="bar row"><span class="chip" id="status">等待原片</span><span id="rule">区域占用 · 连续满 3 秒应报</span>
+    <span class="right small" id="expiry"></span>
+  </div>
+  <div class="layout">
+    <section class="viewer">
+      <div class="row top">
+        <select id="clip" aria-label="选择片段" disabled></select>
+        <button id="prev" class="right" aria-label="上一段" disabled>‹</button><button id="next" aria-label="下一段" disabled>›</button>
+      </div>
+      <div class="screen">
+        <canvas id="frame" width="640" height="360" aria-label="原片画面" hidden></canvas>
+        <div id="open"><button id="pick" class="accent">选择本地视频</button><input id="file" type="file" accept=".mp4" hidden>
+          <p>选择生成此页时使用的无音轨 MP4</p></div>
+      </div>
+      <div class="transport row">
+        <button id="play" class="accent" disabled>播放</button>
+        <button id="back" aria-label="上一帧" disabled>−1</button><button id="forward" aria-label="下一帧" disabled>+1</button>
+        <output id="clock"></output><span class="right small" id="counter"></span>
+      </div>
+      <div class="tracks">
+        <input id="seek" type="range" aria-label="定位帧" min="0" max="1" value="0" disabled>
+        <div id="lanes"><div class="track" data-name="入区" id="lane"></div></div><div id="pointer"></div>
+        <div class="ticks"><span id="left"></span><span id="right"></span></div>
+      </div>
+    </section>
+    <section class="side">
+      <div id="identity" class="eyebrow"></div>
+      <h2 id="title">核对原片后开始标注</h2>
+      <p id="hint">按脚点判断。标记入区首帧和首次确认离区的帧，短停也要记录。时间以原片起点为准。</p>
+      <div class="row"><button id="begin" disabled>入区 I</button><button id="end" class="accent" disabled>离区 O</button>
+        <button id="toEdge" disabled>持续至段尾</button><button id="cancel" disabled>取消</button></div>
+      <p id="pending"></p>
+      <div class="row"><button id="negative" disabled>确认无人入区</button><button id="clear" disabled>清空本段</button></div>
+      <div id="labels"></div>
+      <div class="foot">
+        <div class="row"><b id="progress"></b><button class="right" id="todo" disabled>下一未标注</button></div>
+        <p id="memo">标注只在本页内存中保留。退出前请保存，并确认下载完成。</p>
+      </div>
+    </section>
+  </div>
+  <div id="message" role="status" aria-live="polite"></div>
+  <details><summary>操作和判定标准</summary>
+    <p>空格播放或暂停，左右方向键逐帧。按 I 记录入区，按 O 记录离开后的第一帧。离区时刻不计入区间。若持续到片段结束，选择「持续至段尾」。重入单独记录，短停也请标出。</p>
+    <p>点击时间区间定位，删除最后一条会退回未标注。确实无入区时请单独确认。若暂时无法确认，保留未标注并保存草稿。</p>
+    <p>导入同一原片的项目可继续编辑。页面不会在线查询撤回状态。授权撤回时请立即关闭，按约定清理本页、下载文件和副本。</p>
+  </details>
+</main>
+<script type="application/json" id="timing"><!-- timing --></script>
+<script type="module" src="video-editor.mjs"></script>
+</body></html>

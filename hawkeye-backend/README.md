@@ -22,7 +22,7 @@ node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.
 
 ### Mac 内部联调与模拟验收
 
-0.14.2 [独立标注](tests/offline/annotations.md)使用本地播放器和命令行，记录原片入区、离区及应报区间。附合成练习，支持草稿、续标和整片复核。
+0.14.2 [独立标注](tests/offline/annotations.md)使用独立的本地视频标注页或命令行，记录原片入区、离区及应报区间。附合成练习，支持草稿、续标和整片复核。
 
 0.14.1 [Mac 本地视频导入](tests/offline/video-import.md)先核对清单和原片摘要，再逐帧检查无音轨 MP4 并生成片段索引。运行 `node --test tests/offline/video-import.test.mjs` 使用临时合成短片验收。Mac 的 `--demo` 和综合回归包含此项，需系统 Swift 工具与视频编解码支持。
 

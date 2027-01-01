@@ -68,6 +68,10 @@ function decode(exe,request){
 
 // Load all declarations together even when indexing only one original.
 export function importVideo(documents,id,file,reader){
+  return readVideo(documents,id,file,{reader}).index
+}
+
+export function readVideo(documents,id,file,{reader,timeline=false}={}){
   const {origin,nextDeleteAt}=checkMaterials(documents)
   const source=documents.flatMap(d=>d.batches).flatMap(b=>b.sources).find(s=>s.id===id)
   if(!source)reject('未找到声明的原片编号')
@@ -88,13 +92,14 @@ export function importVideo(documents,id,file,reader){
     unchanged()
     const clips=source.clips.map(({startMs,endMs})=>({startMs,endMs}))
     const {durationMs}=source
-    const {width,height,frames,spans}=decode(reader,{path,durationMs,deadlineMs,clips})
+    const {width,height,frames,spans,timesMs}=decode(reader,{path,durationMs,deadlineMs,clips,timeline})
     unchanged()
     active(deadlineMs)
-    return {schema:'hawkeye.video.1',origin,sourceId:id,sha256:source.sha256,nextDeleteAt,
+    const index={schema:'hawkeye.video.1',origin,sourceId:id,sha256:source.sha256,nextDeleteAt,
       durationMs,width,height,frames,clips:clips.map((clip,i)=>({
         id:source.clips[i].id,...clip,firstFrame:spans[i].firstFrame,frameCount:spans[i].frameCount
       }))}
+    return {index,timesMs}
   }catch(error){
     if(error instanceof MaterialError)throw error
     reject('本机读取或解码失败')

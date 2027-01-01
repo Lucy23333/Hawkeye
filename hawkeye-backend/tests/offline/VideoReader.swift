@@ -6,6 +6,7 @@ struct Request: Decodable {
         let startMs, endMs: Int64
     }
     let path: String
+    let timeline: Bool?
     let durationMs, deadlineMs: Int64
     let clips: [Clip]
 
@@ -22,6 +23,7 @@ struct Span: Encodable {
 struct Index: Encodable {
     let width, height, frames: Int
     let spans: [Span]
+    let timesMs: [Double]?
 }
 
 enum Failure: Int32, Error {
@@ -65,6 +67,7 @@ func decode(_ request: Request) async throws -> Index {
     // Compare rational times directly. A frame on the right edge belongs to the next clip.
     var spans = request.clips.map { _ in Span() }
     var cursor = 0, frames = 0, width = 0, height = 0
+    var timesMs: [Double]? = request.timeline == true ? [] : nil
     var previous = CMTime.invalid
     while let sample = output.copyNextSampleBuffer() {
         try request.checkTime()
@@ -76,6 +79,7 @@ func decode(_ request: Request) async throws -> Index {
         guard pts.isNumeric, pts < duration, frames == 0 ? pts == .zero : pts > previous,
               samples.presentationTimeStamp == pts else { throw Failure.invalid }
         previous = pts
+        timesMs?.append(pts.seconds * 1000)
         let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image)
         if frames == 0 { width = w; height = h }
         guard w == width, h == height else { throw Failure.invalid }
@@ -92,7 +96,7 @@ func decode(_ request: Request) async throws -> Index {
           samples.stepInPresentationOrder(byCount: 1) == 0 || samples.presentationTimeStamp >= duration else { throw Failure.invalid }
     guard spans.allSatisfy({ $0.frameCount > 0 }) else { throw Failure.empty }
     try request.checkTime()
-    return Index(width: width, height: height, frames: frames, spans: spans)
+    return Index(width: width, height: height, frames: frames, spans: spans, timesMs: timesMs)
 }
 
 @main

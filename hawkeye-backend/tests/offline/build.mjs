@@ -5,7 +5,7 @@ import {resolve} from 'node:path'
 
 const read=url=>readFileSync(url,'utf8')
 const asset=name=>new URL(name,import.meta.url)
-function script(url){
+export function script(url){
   const code=read(url).replace(/from '([.][^']+\.mjs)'/g,(_,path)=>"from '"+script(new URL(path,url))+"'")
   return 'data:text/javascript;base64,'+Buffer.from(code).toString('base64')
 }
