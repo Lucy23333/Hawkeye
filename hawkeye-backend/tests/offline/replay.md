@@ -41,3 +41,5 @@ node tests/offline/replay.mjs "$d/replay.json" "$d/project.json" "$d/trace.json"
 - summary 按四种方案分别汇总。精确率为匹配数除以总触发数，召回率为匹配数除以应报数。waitMs 按全部首次匹配等待时间计算 P50、P95，排序后向上取整。无分母或无样本时为 null。
 
 纯规则回归运行 `node --test tests/offline/replay.test.mjs`。包含原版 100 段合成对照、临界停留、区域补边、缺测、重入、逐段复位和输入错配。在有现成 Chrome 和 playwright-core 的 Mac 上另运行 `node --test tests/offline/freeze.test.mjs` 核验真实合成 MP4 的完整读写流程。
+
+不同采样起点对临界停留、离场重入与遮挡的影响见[采样边界实验](sampling-boundaries.md)。
