@@ -36,3 +36,5 @@ node tests/offline/sampling-boundaries.mjs ../local/materials/boundaries.json
 hawkeye.sampling-boundaries.1 记录模拟时钟、框、区域、标注标准和规则。groups 按场景 kind、时长 durationMs、预设频率 hz 分为 45 组，共 1200 次回放。sourceFrames 包括动作前后各 1 秒空场。每组按 phaseMs 列出 clips。frameCount 为本轮选中帧数，selected 中 frame 是从 0 开始的源帧号，ms 是源时刻，detected 表示该帧有预设框。可按帧号核对 methods 的触发、重复、过早、漏报下标和等待时间。
 
 summary 按组汇总 A/B/C/D，expected 统计所有应报区间，重入每轮有两个。reentryMatches 只统计 D 的第二次匹配，其他场景该字段为 null。C 和 D 的 miss、duplicates 在终端单列。不同起点反复使用同一输入，不能当作独立实录样本。结果只说明理想等间隔下的边界，无法推算模型准确率或设备实际频率。
+
+复位时间对重入漏报与遮挡重复的影响见[空场复位时间对照](reset-comparison.md)。

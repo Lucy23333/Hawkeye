@@ -58,7 +58,7 @@ export function trigger(samples,zone,{dx,dy}){
 
 // Unlike the old fixed-tick lab, visits use half-open source milliseconds.
 // An early trigger remains a match or duplicate, never a second denominator.
-function score(visits,alarms){
+export function score(visits,alarms){
   const matched=new Set(),wait=[]
   let i=0,duplicates=0,outside=0,early=0
   const events=alarms.map(({frame,ms})=>{
