@@ -205,3 +205,5 @@ node tests/performance/regression.mjs ../local/regression/批次号/runs.txt --h
 ```
 
 本轮关注口径一致和可复现性。目标频率与实测速率分开记录，故障轮与正常轮分开结算。合成实验不验证真实素材识别率、设备兼容性、全天可用性或生产容量。
+
+固定回放下按方案分开计量预览、抓拍与同编号重试见[流量与送达实验](../offline/traffic.md)。

@@ -6,6 +6,7 @@ test "$(uname -s)" = Darwin
 demo=0
 studio=0
 timing=0
+traffic=0
 health=0
 soak=0
 interrupt=0
@@ -36,13 +37,15 @@ elif [[ $# == 1 && $1 == --soak-stop ]]; then
   interrupt=1
 elif [[ $# == 1 && $1 == --monitor ]]; then
   health=1
+elif [[ $# == 1 && $1 == --traffic ]]; then
+  traffic=1
 elif [[ $# == 1 && $1 == --timing ]]; then
   timing=1
 elif [[ $# == 1 && $1 == --rules ]]; then
   if [[ ! -t 0 || ! -t 1 ]]; then echo 'Run --rules in an interactive terminal' >&2; exit 2; fi
   studio=1
 elif [[ $# != 0 ]]; then
-  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--monitor|--soak SECONDS|--soak-stop|--recovery|--queue|--clock|--scale ROWS]' >&2
+  echo 'Usage: bash tests/mac-acceptance.sh [--demo|--rules|--timing|--traffic|--monitor|--soak SECONDS|--soak-stop|--recovery|--queue|--clock|--scale ROWS]' >&2
   exit 2
 fi
 src="$(pwd -P)"
@@ -81,7 +84,7 @@ if ((demo)); then
   node --test tests/chrome.test.mjs tests/rule-preview.test.mjs
   node --test tests/offline/lab.test.mjs tests/offline/materials.test.mjs tests/offline/video-import.test.mjs tests/offline/annotations.test.mjs
   node --test tests/offline/detections.test.mjs tests/offline/freeze.test.mjs tests/offline/replay.test.mjs tests/offline/sampling-boundaries.test.mjs
-  node --test tests/offline/multi-person.test.mjs tests/offline/reset-comparison.test.mjs
+  node --test tests/offline/multi-person.test.mjs tests/offline/reset-comparison.test.mjs tests/offline/traffic.test.mjs
   node tests/offline/browser.cjs
   node tests/offline/annotation-browser.cjs
   node --test tests/vision.test.mjs tests/outbox-browser.mjs tests/health-browser.mjs tests/model-browser.mjs
@@ -107,7 +110,7 @@ PYCODE
   build+=(-overlay="$work/overlay.json")
 fi
 if ((!clock && !scale)); then go build "${build[@]}" -o "$work/hawkeye" ./cmd/server; fi
-if ((!studio && !timing && !health && !recovery && !queue && !clock && !scale)); then
+if ((!studio && !timing && !traffic && !health && !recovery && !queue && !clock && !scale)); then
   go build -mod=vendor -o "$work/relay" ./cmd/relay
   go test -mod=vendor -c -o "$work/recovery.test" ./cmd/server
 fi
@@ -150,9 +153,9 @@ check_timing() {
   test "$(query "SELECT COUNT(*) FROM events WHERE device_id LIKE 'TIMING-%'")" = 20
   test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id AND c.device_id=e.device_id WHERE e.device_id LIKE 'TIMING-%'")" = 20
 }
-if ((studio || timing || health || recovery || queue)); then
+if ((studio || timing || traffic || health || recovery || queue)); then
   export HAWKEYE_ACCESS_CONTROL=1
-  if ((timing || health || recovery || queue)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
+  if ((timing || traffic || health || recovery || queue)); then export HAWKEYE_MAC_FIXTURE=1; else export HAWKEYE_RULE_SIM=1; fi
   export HAWKEYE_DSN="root@unix($work/sql.sock)/stage_ci?parseTime=true&loc=UTC"
   ./hawkeye >server.log 2>&1 &
   server=$!
@@ -211,6 +214,11 @@ if ((studio || timing || health || recovery || queue)); then
     test "$(query "SELECT COUNT(*) FROM events WHERE device_id='HEALTH-CAMERA'")" = 1
     test "$(query "SELECT COUNT(*) FROM events e JOIN capture_receipts c ON c.event_id=e.id WHERE e.device_id LIKE 'HEALTH-PROBE-%'")" = "$(cat probe-count)"
     echo 'Monitor database reconciliation PASS'
+    exit 0
+  fi
+  if ((traffic)); then
+    HAWKEYE_TIMING_GO="$(go env GOVERSION)" HAWKEYE_TIMING_MYSQL="$(query 'SELECT VERSION()')" \
+      node "$src/tests/offline/traffic-browser.mjs" "$base/bin/mysql"
     exit 0
   fi
   if ((timing)); then check_timing; exit 0; fi
